@@ -114,7 +114,7 @@ describe('initial sync watermark handling', () => {
     expect(gmailSyncManager.initializeAccount).toHaveBeenCalledWith(gmailAccount);
   });
 
-  it('advances timestamps after a complete provider sync', async () => {
+  it('records historical Gmail discovery without moving the polling watermark', async () => {
     (gmailSyncManager.syncHistoricalEmails as jest.Mock).mockResolvedValue({
       processed: 3,
       failed: 0,
@@ -128,7 +128,6 @@ describe('initial sync watermark handling', () => {
     expect(prisma.emailAccount.update).toHaveBeenCalledWith({
       where: { id: 'account-1' },
       data: {
-        lastSyncedAt: expect.any(Date),
         initialSyncCompletedAt: expect.any(Date),
       },
     });

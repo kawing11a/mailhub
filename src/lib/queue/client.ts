@@ -1,6 +1,6 @@
 import { Queue, QueueOptions } from 'bullmq';
 import Redis from 'ioredis';
-import { getInitialSyncJobId, getSyncQueueName } from '@/lib/queue/identifiers';
+import { getGmailBodyQueueName, getInitialSyncJobId, getSyncQueueName } from '@/lib/queue/identifiers';
 
 export { getInitialSyncJobId, getSyncQueueName } from '@/lib/queue/identifiers';
 
@@ -112,6 +112,124 @@ export async function enqueueInitialSync(account: SyncAccountTarget): Promise<vo
   );
 }
 
+export interface GmailBodyTarget {
+  emailId: string;
+  workerPartition: string | null;
+}
+
+export interface GmailBodyJob {
+  emailId: string;
+}
+
+export type GmailBodySyncStatus = 'pending' | 'failed' | 'unavailable';
+export const gmailBodyUnavailableReason = 'Gmail message no longer exists';
+
+const interactiveGmailBodyPriority = 1;
+const backgroundGmailBodyPriority = 10;
+const gmailBodyQueues = new Map<string, Queue<GmailBodyJob>>();
+
+function getGmailBodyQueue(partition: string | null): Queue<GmailBodyJob> {
+  const name = getGmailBodyQueueName(partition);
+  const existing = gmailBodyQueues.get(name);
+  if (existing) return existing;
+
+  const queue = new Queue<GmailBodyJob>(name, defaultOptions);
+  gmailBodyQueues.set(name, queue);
+  return queue;
+}
+
+function gmailBodyJobId(emailId: string): string {
+  return 'gmail-body-' + emailId;
+}
+
+function addGmailBodyJob(target: GmailBodyTarget, priority: number) {
+  return getGmailBodyQueue(target.workerPartition).add(
+    'sync-body',
+    { emailId: target.emailId },
+    {
+      jobId: gmailBodyJobId(target.emailId),
+      priority,
+      removeOnComplete: true,
+    }
+  );
+}
+
+export async function enqueueGmailBodySync(target: GmailBodyTarget): Promise<void> {
+  await addGmailBodyJob(target, backgroundGmailBodyPriority);
+}
+
+export async function prioritizeGmailBodySync(
+  target: GmailBodyTarget,
+  retryFailed = false
+): Promise<GmailBodySyncStatus> {
+  const controller = new AbortController();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      changeGmailBodyPriority(target, retryFailed, controller.signal),
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => {
+          const error = new Error('Timed out contacting the Gmail body queue');
+          controller.abort(error);
+          reject(error);
+        }, 3000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function changeGmailBodyPriority(
+  target: GmailBodyTarget,
+  retryFailed: boolean,
+  signal: AbortSignal
+): Promise<GmailBodySyncStatus> {
+  const queue = getGmailBodyQueue(target.workerPartition);
+  const id = gmailBodyJobId(target.emailId);
+  const client = await queue.client;
+  signal.throwIfAborted();
+  if (client.status !== 'ready') throw new Error('Gmail body queue is unavailable');
+  let job = await queue.getJob(id);
+  signal.throwIfAborted();
+
+  if (!job) {
+    await addGmailBodyJob(target, interactiveGmailBodyPriority);
+    // A concurrent discovery may have added the same job with background priority.
+    job = await queue.getJob(id);
+    if (!job) return 'pending';
+  }
+
+  signal.throwIfAborted();
+  const state = await job.getState();
+  signal.throwIfAborted();
+  if (state === 'failed') {
+    if (job.failedReason === gmailBodyUnavailableReason) return 'unavailable';
+    if (!retryFailed) return 'failed';
+  }
+  if (state === 'active' || state === 'completed' || state === 'unknown') return 'pending';
+
+  try {
+    if (state === 'failed') {
+      await job.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
+    }
+    signal.throwIfAborted();
+    if (job.priority !== interactiveGmailBodyPriority || state === 'failed') {
+      await job.changePriority({ priority: interactiveGmailBodyPriority });
+      signal.throwIfAborted();
+      if (state === 'delayed') await job.promote();
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+    // A worker or another browser may have already moved the job.
+    const currentState = await job.getState();
+    if (currentState === state) throw error;
+  }
+
+  return 'pending';
+}
+
 export async function closeQueues() {
   await Promise.all([
     syncQueue.close(),
@@ -120,6 +238,7 @@ export async function closeQueues() {
     workerHealthQueue.close(),
     summaryQueue.close(),
     attachmentDownloadQueue.close(),
-    ...Array.from(partitionSyncQueues.values()).map((queue) => queue.close()),
+    ...Array.from(partitionSyncQueues.values(), (queue) => queue.close()),
+    ...Array.from(gmailBodyQueues.values(), (queue) => queue.close()),
   ]);
 }

@@ -35,6 +35,7 @@ jest.mock('@/lib/db/prisma', () => ({
   },
 }));
 
+jest.mock('@/lib/queue/client', () => ({ prioritizeGmailBodySync: jest.fn() }));
 jest.mock('@/lib/activity/log', () => ({ logActivity: jest.fn() }));
 jest.mock('@/lib/email/server-sync', () => ({
   deleteOnServer: jest.fn(),
@@ -59,6 +60,7 @@ import { GET as getNewEmails } from '@/app/api/emails/new/route';
 import { GET as getThread } from '@/app/api/emails/thread/[threadId]/route';
 import { authenticate } from '@/lib/auth/middleware';
 import { prisma } from '@/lib/db/prisma';
+import { prioritizeGmailBodySync } from '@/lib/queue/client';
 import {
   restoreOnServer,
   deleteOnServer,
@@ -110,6 +112,27 @@ describe('mail content account access', () => {
       })
     );
     expect(prisma.email.update).not.toHaveBeenCalled();
+    expect(prioritizeGmailBodySync).not.toHaveBeenCalled();
+  });
+
+  it('prioritizes an authorized pending Gmail body using the real account partition', async () => {
+    jest.mocked(prioritizeGmailBodySync).mockResolvedValue('pending');
+    (prisma.email.findFirst as jest.Mock).mockResolvedValue({
+      id: 'email-1',
+      body: null,
+      gmailBodySync: 'NEW',
+      account: { id: 'account-1', emailAddress: 'alice@example.test', workerPartition: 'worker-2' },
+      isRead: false,
+    });
+
+    const response = await getEmail(
+      new Request('http://localhost/api/accounts/all/emails/email-1') as NextRequest,
+      { params: Promise.resolve({ id: 'all', emailId: 'email-1' }) }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: 'email-1', body: null, bodySyncStatus: 'pending' });
+    expect(prioritizeGmailBodySync).toHaveBeenCalledWith({ emailId: 'email-1', workerPartition: 'worker-2' }, false);
   });
 
   it('filters unified attachments before reading attachment metadata or storage', async () => {

@@ -6,7 +6,7 @@ jest.mock('@/lib/db/prisma', () => ({
 }));
 
 jest.mock('@/lib/gmail/api', () => ({
-  getValidAccessToken: jest.fn(),
+  getValidAccessToken: jest.fn().mockResolvedValue('token'),
   fetchMessagesList: jest.fn(),
   fetchMessageFull: jest.fn(),
   fetchMessageRaw: jest.fn(),
@@ -35,26 +35,30 @@ import { searchQueue } from '@/lib/queue/client';
 import { GmailSyncManager } from '@/lib/gmail/sync-manager';
 
 describe('Gmail indexing retry', () => {
-  it('re-attempts indexing when a retry upserts an email persisted before a queue failure', async () => {
-    const newlyPersistedEmail = {
+  it('re-attempts indexing without downloading a body again after an indexing error', async () => {
+    const email = {
       id: 'email-1',
-      createdAt: new Date(),
-    };
-    const previouslyPersistedEmail = {
-      id: 'email-1',
-      createdAt: new Date('2020-01-01T00:00:00.000Z'),
+      messageId: '<message-1@example.test>',
+      providerMessageId: 'message-1',
+      folder: 'INBOX',
+      gmailBodySync: 'HISTORICAL',
+      attachments: [],
+      account: {
+        id: 'account-1',
+        organizationId: 'org-1',
+        isActive: true,
+        provider: 'gmail',
+        workerPartition: null,
+      },
     };
     const transactionClient = {
-      email: {
-        upsert: jest
-          .fn()
-          .mockResolvedValueOnce(newlyPersistedEmail)
-          .mockResolvedValueOnce(previouslyPersistedEmail),
-      },
+      email: { updateManyAndReturn: jest.fn().mockResolvedValue([{ folder: 'INBOX' }]) },
       emailBody: { upsert: jest.fn() },
       attachment: { update: jest.fn(), create: jest.fn(), deleteMany: jest.fn() },
     };
-    (prisma.email.findUnique as jest.Mock).mockResolvedValue({ attachments: [] });
+    (prisma.email.findUnique as jest.Mock)
+      .mockResolvedValueOnce(email)
+      .mockResolvedValueOnce({ ...email, gmailBodySync: null });
     (prisma.$transaction as jest.Mock).mockImplementation((operation) => operation(transactionClient));
     (fetchMessageFull as jest.Mock).mockResolvedValue({ payload: {} });
     (fetchMessageRaw as jest.Mock).mockResolvedValue(Buffer.from('raw'));
@@ -83,13 +87,12 @@ describe('Gmail indexing retry', () => {
 
     const manager = new GmailSyncManager();
 
-    await expect(
-    (manager as unknown as { fetchAndPersist: (accessToken: string, accountId: string, organizationId: string, messageId: string, folder: string, skipNotifications: boolean) => Promise<boolean> }).fetchAndPersist('access-token', 'account-1', 'org-1', 'message-1', 'INBOX', true)
-    ).resolves.toBe(false);
-    await expect(
-    (manager as unknown as { fetchAndPersist: (accessToken: string, accountId: string, organizationId: string, messageId: string, folder: string, skipNotifications: boolean) => Promise<boolean> }).fetchAndPersist('access-token', 'account-1', 'org-1', 'message-1', 'INBOX', true)
-    ).resolves.toBe(true);
+    await expect(manager.syncMessageBody('email-1', 'default')).rejects.toThrow('search queue unavailable');
+    await expect(manager.syncMessageBody('email-1', 'default')).resolves.toBeUndefined();
 
+    expect(fetchMessageFull).toHaveBeenCalledTimes(1);
+    expect(fetchMessageRaw).toHaveBeenCalledTimes(1);
+    expect(transactionClient.emailBody.upsert).toHaveBeenCalledTimes(1);
     expect(searchQueue.add).toHaveBeenCalledTimes(2);
     expect(searchQueue.add).toHaveBeenLastCalledWith('index-email', { emailId: 'email-1' });
   });

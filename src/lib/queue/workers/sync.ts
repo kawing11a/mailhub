@@ -7,7 +7,8 @@ import { imapManager } from '@/lib/imap/connection-manager';
 import { gmailSyncManager } from '@/lib/gmail/sync-manager';
 import { IncompleteSyncError } from '@/lib/sync-result';
 import { runtimeConfig } from '@/lib/runtime-config';
-import { enqueueInitialSync, getSyncQueueName } from '@/lib/queue/client';
+import { enqueueInitialSync, getSyncQueueName, type GmailBodyJob } from '@/lib/queue/client';
+import { getGmailBodyQueueName } from '@/lib/queue/identifiers';
 
 const WORKER_PARTITION = process.env.WORKER_PARTITION || 'default';
 const LEGACY_SYNC_QUEUE_NAME = 'imap-sync';
@@ -108,7 +109,7 @@ async function processSyncJob(
       await prisma.emailAccount.update({
         where: { id: accountId },
         data: { 
-          lastSyncedAt: new Date(),
+          ...(account.provider !== 'gmail' && { lastSyncedAt: new Date() }),
           ...(account.initialSyncCompletedAt ? {} : { initialSyncCompletedAt: new Date() })
         }
       });
@@ -122,6 +123,7 @@ async function processSyncJob(
         `new_email:${account.organizationId}`,
         JSON.stringify({
           event: 'initial_sync_complete',
+          ...(account.provider === 'gmail' && { bodiesQueued: true }),
           accountId,
           folder: 'ALL',
         })
@@ -147,6 +149,19 @@ const createSyncWorker = (queueName: string, workerPartition: string, isLegacyQu
   );
 
 const partitionSyncWorkers = new Map<string, Worker<SyncJobPayload>>();
+const gmailBodyWorkers = new Map<string, Worker<GmailBodyJob>>();
+
+function startGmailBodyWorker(partition: string): void {
+  const worker = new Worker<GmailBodyJob>(
+    getGmailBodyQueueName(partition),
+    (job) => gmailSyncManager.syncMessageBody(job.data.emailId, partition),
+    { connection: workerRedis as unknown as QueueOptions['connection'], concurrency: 1 }
+  );
+  worker.on('failed', (job, error) => {
+    console.error('Gmail body sync failed for ' + (job?.data.emailId ?? 'unknown email'), error);
+  });
+  gmailBodyWorkers.set(partition, worker);
+}
 
 function getOrCreateSyncWorker(workerPartition: string): Worker<SyncJobPayload> {
   const existingWorker = partitionSyncWorkers.get(workerPartition);
@@ -157,6 +172,7 @@ function getOrCreateSyncWorker(workerPartition: string): Worker<SyncJobPayload> 
   worker.on('failed', (job, err) => {
     console.error(`Sync job ${job?.id} failed:`, err.message);
   });
+  startGmailBodyWorker(workerPartition);
   return worker;
 }
 
@@ -173,9 +189,10 @@ export function ensureSyncWorkersForPartitions(partitions: Iterable<string | nul
 
 export async function closeSyncWorkers(): Promise<void> {
   await Promise.all([
-    ...Array.from(partitionSyncWorkers.values()).map((worker) => worker.close()),
+    ...Array.from(partitionSyncWorkers.values(), (worker) => worker.close()),
     legacySyncWorker.close(),
   ]);
+  await Promise.all(Array.from(gmailBodyWorkers.values(), (worker) => worker.close()));
 }
 
 legacySyncWorker.on('failed', (job, err) => {

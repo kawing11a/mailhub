@@ -1,20 +1,23 @@
 import { prisma } from '@/lib/db/prisma';
-import { parseEmail } from '@/lib/imap/email-parser';
+import { parseEmail, resolveImapReceivedAt } from '@/lib/imap/email-parser';
 import { resolveThreadId } from '@/lib/imap/threading';
 import { buildReceivedAttachmentMetadata } from '@/lib/email/attachment-storage';
 import { redis } from '@/lib/redis';
-import { enqueueAttachmentDownload, searchQueue } from '@/lib/queue/client';
+import { enqueueAttachmentDownload, enqueueGmailBodySync, gmailBodyUnavailableReason, searchQueue } from '@/lib/queue/client';
+import { UnrecoverableError } from 'bullmq';
 import {
+  GmailApiError,
   type GmailMessagePart,
   extractGmailAttachmentParts,
   getValidAccessToken,
   fetchMessageFull,
+  fetchMessageMetadata,
   fetchMessagesList,
   fetchMessageRaw,
 } from './api';
 import { checkIsHighRisk } from '@/lib/ai/spam-checker';
 import { processRulesForNewEmail } from '@/lib/rules/engine';
-import type { EmailAccount } from '@prisma/client';
+import type { EmailAccount, GmailBodySync } from '@prisma/client';
 import { sendAccountPushNotification } from '@/lib/notifications/account-push';
 import { retryAsync } from '@/lib/retry';
 import { IncompleteSyncError, type SyncResult } from '@/lib/sync-result';
@@ -27,6 +30,20 @@ export function extractGmailAttachmentReferences(
     ordinal,
     gmailAttachmentId: part.body?.attachmentId ?? null,
   }));
+}
+
+type GmailAccount = Pick<EmailAccount, 'id' | 'organizationId' | 'workerPartition'>;
+
+async function publishGmailEmailUpdated(account: GmailAccount, emailId: string): Promise<void> {
+  try {
+    await redis.publish('new_email:' + account.organizationId, JSON.stringify({
+      event: 'gmail_email_updated',
+      accountId: account.id,
+      emailId,
+    }));
+  } catch (error) {
+    console.error('Failed to publish a Gmail email update for ' + emailId, error);
+  }
 }
 
 export class GmailSyncManager {
@@ -50,7 +67,8 @@ export class GmailSyncManager {
           } else {
             result.failed += 1;
           }
-        } catch {
+        } catch (error) {
+          console.error('Could not save Gmail metadata for ' + message.id, error);
           result.failed += 1;
         }
       }
@@ -75,7 +93,7 @@ export class GmailSyncManager {
     console.log(`Initializing Gmail polling for account ${account.id}`);
 
     const interval = setInterval(() => {
-      this.pollNewEmails(account.id, account.organizationId).catch((err) => {
+      this.pollNewEmails(account.id).catch((err) => {
         console.error(`Gmail polling error for account ${account.id}:`, err);
       });
     }, runtimeConfig.gmailPollIntervalMs);
@@ -84,7 +102,7 @@ export class GmailSyncManager {
   }
 
   /**
-   * Syncs historical emails for all major folders.
+   * Discovers historical emails and queues their bodies for download.
    */
   async syncHistoricalEmails(accountId: string): Promise<SyncResult> {
     const account = await prisma.emailAccount.findUnique({ where: { id: accountId } });
@@ -93,6 +111,7 @@ export class GmailSyncManager {
     console.log(`Starting historical sync for Gmail account ${accountId}`);
     const syncResult: SyncResult = { processed: 0, failed: 0 };
     try {
+      await this.resumePendingBodies(account);
       const accessToken = await getValidAccessToken(accountId);
 
       const folders = [
@@ -102,10 +121,6 @@ export class GmailSyncManager {
         { labelId: 'SPAM', folder: 'SPAM' },
       ];
 
-      // 90 days ago cutoff for initial sync
-      // const ninetyDaysAgo = Math.floor((Date.now() - 90 * 24 * 60 * 60 * 1000) / 1000);
-      // const q = `after:${ninetyDaysAgo}`;
-
       for (const { labelId, folder } of folders) {
         let pageToken: string | undefined = undefined;
         do {
@@ -113,21 +128,14 @@ export class GmailSyncManager {
             labelIds: [labelId],
             maxResults: 50,
             pageToken,
-            // q,
+            ...((folder === 'TRASH' || folder === 'SPAM') && { includeSpamTrash: true }),
           });
 
           if (result.messages && result.messages.length > 0) {
             console.log(`Fetched ${result.messages.length} messages for ${folder} (Account ${accountId})`);
 
             const pageResult = await this.persistMessages(result.messages, (message) =>
-              this.fetchAndPersist(
-                accessToken,
-                accountId,
-                account.organizationId,
-                message.id,
-                folder,
-                true
-              )
+              this.saveMessageMetadata(account, accessToken, message.id, folder, 'HISTORICAL')
             );
             syncResult.processed += pageResult.processed;
             syncResult.failed += pageResult.failed;
@@ -149,7 +157,7 @@ export class GmailSyncManager {
   /**
    * Polls for new emails since the last sync.
    */
-  private async pollNewEmails(accountId: string, organizationId: string): Promise<SyncResult> {
+  private async pollNewEmails(accountId: string): Promise<SyncResult> {
     if (this.pollingAccountIds.has(accountId)) {
       console.log(`Gmail poll already in progress for account ${accountId}`);
       return { processed: 0, failed: 0 };
@@ -168,12 +176,13 @@ export class GmailSyncManager {
 
       const accessToken = await getValidAccessToken(accountId);
 
+      const pollStartedAt = new Date();
+
       // Query recent messages in the folders the app keeps current. Gmail's
       // SPAM label is excluded from ordinary INBOX searches, so it must be
       // requested separately during recurring sync.
-      const q = account.lastSyncedAt
-        ? `after:${Math.floor(account.lastSyncedAt.getTime() / 1000)}`
-        : '';
+      const lastDiscoveredAt = account.lastSyncedAt ?? account.createdAt;
+      const q = 'after:' + Math.floor(lastDiscoveredAt.getTime() / 1000);
 
       for (const { labelId, folder } of [
         { labelId: 'INBOX', folder: 'INBOX' },
@@ -185,13 +194,14 @@ export class GmailSyncManager {
             labelIds: [labelId],
             maxResults: 50,
             q,
+            ...(folder === 'SPAM' && { includeSpamTrash: true }),
             ...(pageToken ? { pageToken } : {}),
           });
 
           if (result.messages && result.messages.length > 0) {
             console.log(`Poll: Found ${result.messages.length} new ${folder} messages for account ${accountId}`);
             const pollResult = await this.persistMessages(result.messages, (message) =>
-              this.fetchAndPersist(accessToken, accountId, organizationId, message.id, folder)
+              this.saveMessageMetadata(account, accessToken, message.id, folder, 'NEW')
             );
             syncResult.processed += pollResult.processed;
             syncResult.failed += pollResult.failed;
@@ -206,10 +216,7 @@ export class GmailSyncManager {
 
       await prisma.emailAccount.update({
         where: { id: accountId },
-        data: {
-          lastSyncedAt: new Date(),
-          ...(account.initialSyncCompletedAt ? {} : { initialSyncCompletedAt: new Date() })
-        }
+        data: { lastSyncedAt: pollStartedAt },
       });
 
       return syncResult;
@@ -221,285 +228,325 @@ export class GmailSyncManager {
     }
   }
 
-  private async fetchAndPersist(
+  private async resumePendingBodies(account: GmailAccount): Promise<void> {
+    let lastEmailId: string | undefined;
+    for (;;) {
+      const pending = await prisma.email.findMany({
+        where: {
+          accountId: account.id,
+          gmailBodySync: { not: null },
+          ...(lastEmailId && { id: { gt: lastEmailId } }),
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: 100,
+      });
+
+      await Promise.all(pending.map(({ id }) =>
+        enqueueGmailBodySync({ emailId: id, workerPartition: account.workerPartition })
+      ));
+      if (pending.length < 100) return;
+      lastEmailId = pending.at(-1)?.id;
+    }
+  }
+
+  private async saveMessageMetadata(
+    account: EmailAccount,
     accessToken: string,
-    accountId: string,
-    organizationId: string,
     gmailMessageId: string,
     folder: string,
-    skipNotifications: boolean = false
+    mode: GmailBodySync
   ): Promise<boolean> {
-    try {
-      const existingProviderEmail = await prisma.email.findFirst({
-        where: {
-          accountId,
-          providerMessageId: gmailMessageId,
-        },
-        select: {
-          id: true,
-          folder: true,
-        },
-      });
+    const workerPartition = account.workerPartition ?? null;
+    const existing = await prisma.email.findFirst({
+      where: { accountId: account.id, providerMessageId: gmailMessageId },
+      select: { id: true, folder: true, gmailBodySync: true },
+    });
 
-      if (existingProviderEmail) {
-        // A Gmail message can move between INBOX and SPAM after it has already
-        // been stored. Keep its local folder in step with the queried label.
-        if (existingProviderEmail.folder !== folder) {
-          await prisma.email.update({
-            where: { id: existingProviderEmail.id },
-            data: { folder },
-          });
-        }
-
-        // The email may already be persisted while its downstream indexing
-        // job failed. Requeue indexing without spending another Gmail read.
-        await searchQueue.add('index-email', { emailId: existingProviderEmail.id });
-        return true;
+    if (existing) {
+      if (existing.folder !== folder) {
+        await prisma.email.update({ where: { id: existing.id }, data: { folder } });
+        await publishGmailEmailUpdated(account, existing.id);
       }
-
-      const fullMessage = await fetchMessageFull(accessToken, gmailMessageId);
-      const rawBuffer = await fetchMessageRaw(accessToken, gmailMessageId);
-      const parsed = await parseEmail(rawBuffer);
-
-      // We can use the hex string of the Gmail ID as uid, but it's easier to just convert the first 15 chars to BigInt
-      // Gmail IDs are typically 16 chars hex, e.g., 18e6e87b9a9f
-      let uid: bigint | null = null;
-      try {
-        uid = BigInt('0x' + gmailMessageId);
-      } catch {
-        uid = null;
+      if (existing.gmailBodySync) {
+        await enqueueGmailBodySync({ emailId: existing.id, workerPartition });
+      } else {
+        await searchQueue.add('index-email', { emailId: existing.id });
       }
-
-      const threadId = await resolveThreadId(
-        parsed.messageId,
-        parsed.inReplyTo,
-        parsed.referencesHeader,
-        organizationId
-      );
-
-      const finalFolder = folder;
-      let isHighRisk = false;
-      let riskReason: string | null = null;
-
-      // Only check spam for INBOX and non-historical syncs
-      if (!skipNotifications && folder === 'INBOX') {
-        const aiCheck = await checkIsHighRisk(parsed.subject || '', parsed.snippet || '', parsed.fromAddress || '', organizationId);
-        if (aiCheck.isHighRisk) {
-          isHighRisk = true;
-          riskReason = aiCheck.reason || 'Flagged by local LLM';
-        }
-      }
-
-      // Read attachment metadata before the transaction so filesystem work does
-      // not consume Prisma's interactive transaction timeout.
-      const existingEmail = await prisma.email.findUnique({
-        where: {
-          accountId_messageId: {
-            accountId,
-            messageId: parsed.messageId,
-          },
-        },
-        select: {
-          attachments: {
-            orderBy: [{ ordinal: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            select: {
-              id: true,
-              filename: true,
-              contentType: true,
-              sizeBytes: true,
-              storagePath: true,
-              cid: true,
-              ordinal: true,
-              imapPart: true,
-              gmailAttachmentId: true,
-              createdAt: true,
-            },
-          },
-        },
-      });
-
-      const existingAttachments = existingEmail?.attachments ?? [];
-      const reconciledAttachments = buildReceivedAttachmentMetadata(
-        parsed.attachments,
-        existingAttachments,
-        extractGmailAttachmentReferences(fullMessage.payload),
-        { preserveStoragePath: folder === 'SENT' || folder === 'DRAFTS' }
-      );
-
-      const email = await retryAsync(() => prisma.$transaction(async (tx) => {
-        const email = await tx.email.upsert({
-          where: {
-            accountId_messageId: {
-              accountId,
-              messageId: parsed.messageId,
-            },
-          },
-
-          create: {
-            accountId,
-            messageId: parsed.messageId,
-            providerMessageId: gmailMessageId,
-            uid,
-            threadId,
-            folder: finalFolder,
-            isHighRisk,
-            riskReason,
-            subject: parsed.subject,
-            snippet: parsed.snippet,
-            fromAddress: parsed.fromAddress,
-            fromName: parsed.fromName,
-            toAddresses: parsed.toAddresses,
-            ccAddresses: parsed.ccAddresses,
-            bccAddresses: parsed.bccAddresses,
-            replyTo: parsed.replyTo,
-            inReplyTo: parsed.inReplyTo,
-            referencesHeader: parsed.referencesHeader,
-            hasAttachments: parsed.hasAttachments,
-            receivedAt: parsed.receivedAt,
-            sentAt: parsed.sentAt,
-            rawHeaders: parsed.rawHeaders,
-          },
-          update: {
-            providerMessageId: gmailMessageId,
-            uid,
-            threadId,
-            folder: finalFolder,
-            isHighRisk,
-            riskReason,
-            subject: parsed.subject,
-            snippet: parsed.snippet,
-            fromAddress: parsed.fromAddress,
-            fromName: parsed.fromName,
-            toAddresses: parsed.toAddresses,
-            ccAddresses: parsed.ccAddresses,
-            bccAddresses: parsed.bccAddresses,
-            replyTo: parsed.replyTo,
-            inReplyTo: parsed.inReplyTo,
-            referencesHeader: parsed.referencesHeader,
-            hasAttachments: parsed.hasAttachments,
-            receivedAt: parsed.receivedAt,
-            sentAt: parsed.sentAt,
-            rawHeaders: parsed.rawHeaders,
-          },
-        });
-
-        await tx.emailBody.upsert({
-          where: { emailId: email.id },
-          create: {
-            emailId: email.id,
-            bodyHtml: parsed.bodyHtml,
-            bodyText: parsed.bodyText,
-          },
-          update: {
-            bodyHtml: parsed.bodyHtml,
-            bodyText: parsed.bodyText,
-          },
-        });
-
-        for (const attachment of reconciledAttachments) {
-          if (attachment.existing) {
-            await tx.attachment.update({
-              where: { id: attachment.id },
-              data: {
-                filename: attachment.filename,
-                contentType: attachment.contentType,
-                sizeBytes: attachment.sizeBytes,
-                storagePath: attachment.storagePath,
-                ordinal: attachment.ordinal,
-                imapPart: attachment.imapPart,
-                gmailAttachmentId: attachment.gmailAttachmentId,
-                cid: attachment.cid,
-              },
-            });
-          } else {
-            await tx.attachment.create({
-              data: {
-                id: attachment.id,
-                emailId: email.id,
-                filename: attachment.filename,
-                contentType: attachment.contentType,
-                sizeBytes: attachment.sizeBytes,
-                storagePath: attachment.storagePath,
-                ordinal: attachment.ordinal,
-                imapPart: attachment.imapPart,
-                gmailAttachmentId: attachment.gmailAttachmentId,
-                cid: attachment.cid,
-              },
-            });
-          }
-        }
-
-        await tx.attachment.deleteMany({
-          where: {
-            emailId: email.id,
-            id: {
-              notIn: reconciledAttachments.map((attachment) => attachment.id),
-            },
-          },
-        });
-
-        return email;
-      }, { maxWait: 10_000, timeout: 30_000 }));
-
-      if (folder !== 'SENT' && folder !== 'DRAFTS') {
-        await Promise.all(
-          reconciledAttachments
-            .filter((attachment) => attachment.storagePath === null)
-            .map((attachment) => enqueueAttachmentDownload(attachment.id))
-        );
-      }
-
-      // Search indexing is idempotent, and needs to be retried even if an earlier
-      // persistence attempt committed the email before queueing failed.
-      await searchQueue.add('index-email', { emailId: email.id });
-
-      // Avoid re-triggering user-visible events if the email already existed.
-      // Upsert returns the record either way. In a robust system, we check createdAt.
-      // Assuming if it's within the last few seconds it's new.
-      const isNew = email.createdAt.getTime() > Date.now() - 5000;
-
-      if (isNew) {
-        // Run automated email rules (skip on historical syncs)
-        if (!skipNotifications && folder === 'INBOX') {
-          processRulesForNewEmail(email.id, accountId, organizationId).catch((ruleErr) => {
-            console.error(`[Gmail] Failed to process email rules for email ${email.id}:`, ruleErr);
-          });
-        }
-
-        // Trigger SSE & Push notifications only if not skipping
-        if (!skipNotifications) {
-          await redis.publish(
-            `new_email:${organizationId}`,
-            JSON.stringify({
-              event: 'new_email',
-              accountId,
-              messageId: parsed.messageId,
-              subject: parsed.subject,
-              from: parsed.fromAddress,
-              folder,
-            })
-          );
-
-          if (folder === 'INBOX') {
-            try {
-              await sendAccountPushNotification({
-                organizationId,
-                accountId,
-                title: `New email from ${parsed.fromAddress}`,
-                body: parsed.subject || 'No Subject',
-                url: '/inbox',
-              });
-            } catch (err) {
-              console.error('Failed to send Web Push:', err);
-            }
-          }
-        }
-      }
-
       return true;
+    }
+
+    let metadata;
+    try {
+      metadata = await fetchMessageMetadata(accessToken, gmailMessageId);
     } catch (error) {
-      console.error(`Failed to fetch/persist Gmail message ${gmailMessageId} for account ${accountId}:`, error);
-      return false;
+      // Gmail can delete a message between list and get.
+      if (error instanceof GmailApiError && error.status === 404) return true;
+      throw error;
+    }
+
+    // Parse the header values with the same MIME parser used for complete messages.
+    const headerLines = (metadata.payload?.headers ?? [])
+      .flatMap(({ name, value }) => name && /^[\w-]+$/.test(name) && value
+        ? [name + ': ' + value.replace(/[\r\n]+[ \t]*/g, ' ')]
+        : []);
+    const parsed = await parseEmail(headerLines.join('\r\n') + '\r\n\r\n');
+    const gmailFallbackId = '<gmail-' + gmailMessageId + '@mailhub>';
+    const messageId = parsed.rawHeaders['message-id'] ? parsed.messageId : gmailFallbackId;
+    const internalDate = metadata.internalDate ? new Date(Number(metadata.internalDate)) : null;
+    const providerDate = internalDate && !Number.isNaN(internalDate.getTime()) ? internalDate : parsed.sentAt;
+    const receivedAt = resolveImapReceivedAt(providerDate, null);
+    const threadId = await resolveThreadId(messageId, parsed.inReplyTo, parsed.referencesHeader, account.organizationId);
+    const uid = /^[\da-f]+$/i.test(gmailMessageId) ? BigInt('0x' + gmailMessageId) : null;
+    const gmailBodySync: GmailBodySync = mode === 'NEW' || (
+      !account.lastSyncedAt && providerDate !== null && providerDate >= account.createdAt
+    ) ? 'NEW' : 'HISTORICAL';
+
+    const data = {
+      accountId: account.id,
+      messageId,
+      providerMessageId: gmailMessageId,
+      gmailBodySync,
+      uid,
+      folder,
+      threadId,
+      subject: parsed.subject,
+      fromAddress: parsed.fromAddress,
+      fromName: parsed.fromName,
+      toAddresses: parsed.toAddresses,
+      ccAddresses: parsed.ccAddresses,
+      bccAddresses: parsed.bccAddresses,
+      replyTo: parsed.replyTo,
+      inReplyTo: parsed.inReplyTo,
+      referencesHeader: parsed.referencesHeader,
+      receivedAt,
+      sentAt: parsed.sentAt,
+      isRead: metadata.labelIds ? !metadata.labelIds.includes('UNREAD') : false,
+      isStarred: metadata.labelIds?.includes('STARRED') ?? false,
+    };
+
+    // Historical and incremental scans can discover the same message concurrently.
+    const storeByMessageId = async (id: string) => {
+      const created = await prisma.email.createMany({
+        data: { ...data, messageId: id },
+        skipDuplicates: true,
+      });
+      const email = await prisma.email.findUniqueOrThrow({
+        where: { accountId_messageId: { accountId: account.id, messageId: id } },
+        select: { id: true, gmailBodySync: true, providerMessageId: true },
+      });
+      return { email, changed: created.count > 0 };
+    };
+
+    let discovered = await storeByMessageId(messageId);
+    if (discovered.email.providerMessageId === null) {
+      // Link an existing local sent copy to Gmail while retaining its MailHub ID.
+      const linked = await prisma.email.updateMany({
+        where: { id: discovered.email.id, providerMessageId: null },
+        data: { providerMessageId: gmailMessageId, gmailBodySync, uid, folder },
+      });
+      if (linked.count > 0) {
+        discovered.email = { ...discovered.email, providerMessageId: gmailMessageId, gmailBodySync };
+        discovered.changed = true;
+      } else {
+        discovered = await storeByMessageId(messageId);
+      }
+    }
+    if (discovered.email.providerMessageId !== gmailMessageId && messageId !== gmailFallbackId) {
+      // A separate Gmail message may reuse the same RFC Message-ID.
+      discovered = await storeByMessageId(gmailFallbackId);
+    }
+    if (discovered.email.providerMessageId !== gmailMessageId) {
+      throw new Error('Could not associate the Gmail message with its MailHub record');
+    }
+
+    if (discovered.changed) await publishGmailEmailUpdated(account, discovered.email.id);
+    if (discovered.email.gmailBodySync) {
+      await enqueueGmailBodySync({ emailId: discovered.email.id, workerPartition });
+    }
+    return true;
+  }
+
+  async syncMessageBody(emailId: string, workerPartition: string): Promise<void> {
+    const email = await prisma.email.findUnique({
+      where: { id: emailId },
+      include: {
+        account: { select: { id: true, isActive: true, provider: true, organizationId: true, workerPartition: true } },
+        attachments: { orderBy: [{ ordinal: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] },
+      },
+    });
+
+    if (!email?.providerMessageId || !email.account.isActive || email.account.provider !== 'gmail') return;
+    if ((email.account.workerPartition || 'default') !== workerPartition) {
+      if (email.gmailBodySync) {
+        await enqueueGmailBodySync({ emailId, workerPartition: email.account.workerPartition });
+      }
+      return;
+    }
+
+    if (!email.gmailBodySync) {
+      // Retry indexing if a previous attempt committed the body before Redis failed.
+      await searchQueue.add('index-email', { emailId });
+      return;
+    }
+
+    const account = email.account;
+    const accessToken = await getValidAccessToken(account.id);
+    let fullMessage;
+    let rawBuffer;
+    try {
+      fullMessage = await fetchMessageFull(accessToken, email.providerMessageId);
+      rawBuffer = await fetchMessageRaw(accessToken, email.providerMessageId);
+    } catch (error) {
+      if (error instanceof GmailApiError && error.status === 404) {
+        throw new UnrecoverableError(gmailBodyUnavailableReason);
+      }
+      throw error;
+    }
+    const parsed = await parseEmail(rawBuffer);
+    const threadId = await resolveThreadId(
+      email.messageId, parsed.inReplyTo, parsed.referencesHeader, account.organizationId
+    );
+    const isNew = email.gmailBodySync === 'NEW';
+
+    const reconciledAttachments = buildReceivedAttachmentMetadata(
+      parsed.attachments,
+      email.attachments,
+      extractGmailAttachmentReferences(fullMessage.payload),
+      { preserveStoragePath: email.folder === 'SENT' || email.folder === 'DRAFTS' }
+    );
+
+    const savedFolder = await retryAsync(() => prisma.$transaction(async (tx) => {
+      const [updated] = await tx.email.updateManyAndReturn({
+        select: { folder: true },
+        where: { id: emailId, providerMessageId: email.providerMessageId, gmailBodySync: { not: null } },
+        data: {
+          gmailBodySync: null,
+          threadId,
+          subject: parsed.subject,
+          snippet: parsed.snippet,
+          fromAddress: parsed.fromAddress,
+          fromName: parsed.fromName,
+          toAddresses: parsed.toAddresses,
+          ccAddresses: parsed.ccAddresses,
+          bccAddresses: parsed.bccAddresses,
+          replyTo: parsed.replyTo,
+          inReplyTo: parsed.inReplyTo,
+          referencesHeader: parsed.referencesHeader,
+          hasAttachments: parsed.hasAttachments,
+          sentAt: parsed.sentAt,
+          rawHeaders: parsed.rawHeaders,
+        },
+      });
+      if (!updated) return null;
+
+      await tx.emailBody.upsert({
+        where: { emailId },
+        create: {
+          emailId,
+          bodyHtml: parsed.bodyHtml,
+          bodyText: parsed.bodyText,
+        },
+        update: {
+          bodyHtml: parsed.bodyHtml,
+          bodyText: parsed.bodyText,
+        },
+      });
+
+      for (const attachment of reconciledAttachments) {
+        if (attachment.existing) {
+          await tx.attachment.update({
+            where: { id: attachment.id },
+            data: {
+              filename: attachment.filename,
+              contentType: attachment.contentType,
+              sizeBytes: attachment.sizeBytes,
+              storagePath: attachment.storagePath,
+              ordinal: attachment.ordinal,
+              imapPart: attachment.imapPart,
+              gmailAttachmentId: attachment.gmailAttachmentId,
+              cid: attachment.cid,
+            },
+          });
+        } else {
+          await tx.attachment.create({
+            data: {
+              id: attachment.id,
+              emailId,
+              filename: attachment.filename,
+              contentType: attachment.contentType,
+              sizeBytes: attachment.sizeBytes,
+              storagePath: attachment.storagePath,
+              ordinal: attachment.ordinal,
+              imapPart: attachment.imapPart,
+              gmailAttachmentId: attachment.gmailAttachmentId,
+              cid: attachment.cid,
+            },
+          });
+        }
+      }
+
+      await tx.attachment.deleteMany({
+        where: {
+          emailId,
+          id: {
+            notIn: reconciledAttachments.map((attachment) => attachment.id),
+          },
+        },
+      });
+
+      return updated.folder;
+    }, { maxWait: 10_000, timeout: 30_000 }));
+    if (savedFolder === null) return;
+
+    await publishGmailEmailUpdated(account, emailId);
+
+    if (isNew) {
+      if (savedFolder === 'INBOX') {
+        const risk = await checkIsHighRisk(parsed.subject || '', parsed.snippet, parsed.fromAddress || '', account.organizationId);
+        if (risk.isHighRisk) {
+          await prisma.email.updateMany({
+            where: { id: emailId, folder: 'INBOX' },
+            data: { isHighRisk: true, riskReason: risk.reason || 'Flagged by local LLM' },
+          });
+          await publishGmailEmailUpdated(account, emailId);
+        }
+        processRulesForNewEmail(emailId, account.id, account.organizationId).catch((error) => {
+          console.error('Failed to process rules for Gmail email ' + emailId, error);
+        });
+      }
+
+      await redis.publish('new_email:' + account.organizationId, JSON.stringify({
+        event: 'new_email',
+        accountId: account.id,
+        messageId: email.messageId,
+        subject: parsed.subject,
+        from: parsed.fromAddress,
+        folder: savedFolder,
+      })).catch((error) => console.error('Failed to publish new Gmail email ' + emailId, error));
+
+      if (savedFolder === 'INBOX') {
+        try {
+          await sendAccountPushNotification({
+            organizationId: account.organizationId,
+            accountId: account.id,
+            title: 'New email from ' + parsed.fromAddress,
+            body: parsed.subject || 'No Subject',
+            url: '/inbox',
+          });
+        } catch (error) {
+          console.error('Failed to send Web Push:', error);
+        }
+      }
+    }
+
+    await searchQueue.add('index-email', { emailId });
+    if (savedFolder !== 'SENT' && savedFolder !== 'DRAFTS') {
+      await Promise.all(
+        reconciledAttachments
+          .filter((attachment) => attachment.storagePath === null)
+          .map((attachment) => enqueueAttachmentDownload(attachment.id))
+      );
     }
   }
 

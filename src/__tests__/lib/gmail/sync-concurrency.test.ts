@@ -6,7 +6,7 @@ jest.mock('@/lib/db/prisma', () => ({
     },
     email: {
       findFirst: jest.fn(),
-      findUnique: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
     },
   },
 }));
@@ -54,7 +54,7 @@ import { searchQueue } from '@/lib/queue/client';
 
 type GmailSyncTestAccess = {
   pollNewEmails: (...args: unknown[]) => Promise<{ processed: number; failed: number }>;
-  fetchAndPersist: (...args: unknown[]) => Promise<boolean>;
+  saveMessageMetadata: (...args: unknown[]) => Promise<boolean>;
 };
 
 function getTestAccess(manager: GmailSyncManager): GmailSyncTestAccess {
@@ -118,8 +118,9 @@ describe('Gmail polling concurrency', () => {
       .mockResolvedValueOnce({
         messages: secondPage,
         resultSizeEstimate: 51,
-      });
-    jest.spyOn(getTestAccess(manager), 'fetchAndPersist').mockResolvedValue(true);
+      })
+      .mockResolvedValueOnce({ messages: [], resultSizeEstimate: 0 });
+    jest.spyOn(getTestAccess(manager), 'saveMessageMetadata').mockResolvedValue(true);
 
     await expect(getTestAccess(manager).pollNewEmails('account-1', 'org-1')).resolves.toEqual({
       processed: 51,
@@ -146,9 +147,10 @@ describe('Gmail polling concurrency', () => {
       .mockResolvedValueOnce({
         messages: [{ id: 'message-2' }],
         resultSizeEstimate: 2,
-      });
+      })
+      .mockResolvedValueOnce({ messages: [], resultSizeEstimate: 0 });
     jest
-      .spyOn(getTestAccess(manager), 'fetchAndPersist')
+      .spyOn(getTestAccess(manager), 'saveMessageMetadata')
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
 
@@ -179,7 +181,7 @@ describe('Gmail polling concurrency', () => {
 
     let activePersistences = 0;
     let maxConcurrentPersistences = 0;
-    jest.spyOn(getTestAccess(manager), 'fetchAndPersist').mockImplementation(async () => {
+    jest.spyOn(getTestAccess(manager), 'saveMessageMetadata').mockImplementation(async () => {
       activePersistences += 1;
       maxConcurrentPersistences = Math.max(maxConcurrentPersistences, activePersistences);
       await new Promise((resolve) => setImmediate(resolve));
@@ -203,13 +205,12 @@ describe('Gmail polling concurrency', () => {
     });
 
     await expect(
-      getTestAccess(manager).fetchAndPersist(
+      getTestAccess(manager).saveMessageMetadata(
+        activeAccount,
         'access-token',
-        'account-1',
-        'org-1',
         'gmail-message-1',
         'INBOX',
-        true
+        'HISTORICAL'
       )
     ).resolves.toBe(true);
 
@@ -221,6 +222,7 @@ describe('Gmail polling concurrency', () => {
       select: {
         id: true,
         folder: true,
+        gmailBodySync: true,
       },
     });
     expect(fetchMessageFull).not.toHaveBeenCalled();

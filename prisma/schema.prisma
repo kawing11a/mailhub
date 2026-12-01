@@ -106,11 +106,18 @@ model EmailAccount {
   @@map("email_accounts")
 }
 
+enum GmailBodySync {
+  HISTORICAL
+  NEW
+}
+
 model Email {
   id               String    @id @default(uuid()) @db.Uuid
   accountId        String    @map("account_id") @db.Uuid
   messageId        String    @map("message_id") @db.VarChar(512)
   providerMessageId String?   @map("provider_message_id") @db.VarChar(512)
+  /// Discovery source for a pending Gmail body. Null for completed mail.
+  gmailBodySync    GmailBodySync? @map("gmail_body_sync")
   uid              BigInt?
   threadId         String?   @map("thread_id") @db.VarChar(512)
   folder           String    @db.VarChar(100)
@@ -145,6 +152,7 @@ model Email {
 
   @@unique([accountId, messageId])
   @@index([accountId, providerMessageId])
+  @@index([accountId, gmailBodySync, id])
   @@index([accountId, folder, uid])
   @@index([accountId, folder, receivedAt(sort: Desc)])
   @@index([receivedAt(sort: Desc)])

@@ -5,6 +5,7 @@ import { updateEmailSchema } from '@/lib/validation';
 import { logActivity } from '@/lib/activity/log';
 import { deleteOnServer, moveToTrashOnServer } from '@/lib/email/server-sync';
 import { accountAccessWhere } from '@/lib/accounts/access';
+import type { GmailBodySyncStatus } from '@/lib/queue/client';
 
 interface RouteParams {
   params: Promise<{ id: string; emailId: string }>;
@@ -36,6 +37,7 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
         select: {
           id: true,
           emailAddress: true,
+          workerPartition: true,
         },
       },
       body: true,
@@ -56,16 +58,37 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
 
   if (!email) return apiError('Email not found', 404);
 
-  // Mark as read if not already
-  if (!email.isRead) {
+  const searchParams = new URL(req.url).searchParams;
+  const { workerPartition, ...account } = email.account;
+  let bodySyncStatus: GmailBodySyncStatus | undefined;
+
+  if (email.gmailBodySync && !email.body) {
+    try {
+      const { prioritizeGmailBodySync } = await import('@/lib/queue/client');
+      bodySyncStatus = await prioritizeGmailBodySync(
+        { emailId: email.id, workerPartition },
+        searchParams.get('retryGmailBody') === '1'
+      );
+    } catch (error) {
+      console.error('Could not prioritize Gmail body sync for ' + email.id, error);
+      bodySyncStatus = 'failed';
+    }
+  }
+
+  const markAsRead = !email.isRead && searchParams.get('bodyRefresh') !== '1';
+  if (markAsRead) {
     await prisma.email.update({
       where: { id: emailId },
       data: { isRead: true },
     });
-    return apiResponse({ ...email, isRead: true });
   }
 
-  return apiResponse(email);
+  return apiResponse({
+    ...email,
+    account,
+    isRead: markAsRead || email.isRead,
+    ...(bodySyncStatus && { bodySyncStatus }),
+  });
 }
 
 export async function PUT(req: NextRequest, { params }: RouteParams) {

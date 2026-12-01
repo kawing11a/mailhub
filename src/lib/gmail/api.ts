@@ -169,6 +169,12 @@ export interface GmailMessagePart {
   parts?: GmailMessagePart[];
 }
 
+export interface GmailMessageMetadata {
+  internalDate?: string;
+  labelIds?: string[];
+  payload?: Pick<GmailMessagePart, 'headers'>;
+}
+
 export interface GmailFullMessage {
   payload?: GmailMessagePart;
 }
@@ -279,6 +285,28 @@ export async function fetchMessageRaw(
 
   // Gmail returns raw as base64url encoded string
   return decodeGmailBase64(data.raw);
+}
+
+export async function fetchMessageMetadata(
+  accessToken: string,
+  messageId: string
+): Promise<GmailMessageMetadata> {
+  const url = new URL('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + encodeURIComponent(messageId));
+  url.searchParams.set('format', 'metadata');
+  for (const header of ['Message-ID', 'Subject', 'From', 'Date', 'To', 'Cc', 'Bcc', 'Reply-To', 'In-Reply-To', 'References']) {
+    url.searchParams.append('metadataHeaders', header);
+  }
+
+  const response = await gmailFetch(url, {
+    headers: { Authorization: 'Bearer ' + accessToken },
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new GmailApiError('Failed to fetch Gmail metadata for ' + messageId, response.status, error);
+  }
+
+  return response.json();
 }
 
 export async function fetchMessageFull(

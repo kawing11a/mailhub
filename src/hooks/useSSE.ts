@@ -119,9 +119,51 @@ export function useSSE() {
       queryClient.invalidateQueries({ queryKey: ['accountStats'] });
     });
 
+    let gmailListsDirty = false;
+    let refreshingGmailLists = false;
+    let closed = false;
+    const refreshGmailLists = async () => {
+      gmailListsDirty = true;
+      if (refreshingGmailLists) return;
+
+      refreshingGmailLists = true;
+      try {
+        while (gmailListsDirty && !closed) {
+          // An existing list request may have started before the newest header was saved.
+          gmailListsDirty = queryClient.isFetching({ queryKey: ['emails'], type: 'active' }) > 0;
+          await Promise.all(
+            ['emails', 'accounts', 'new-emails-count', 'accountStats'].map((key) =>
+              queryClient.invalidateQueries({ queryKey: [key] }, { cancelRefetch: false })
+            )
+          );
+        }
+      } finally {
+        refreshingGmailLists = false;
+      }
+    };
+
+    es.addEventListener('gmail_email_updated', (event) => {
+      try {
+        const { emailId } = JSON.parse(event.data);
+        if (typeof emailId === 'string') {
+          queryClient.invalidateQueries({ queryKey: ['email', emailId] });
+        }
+      } catch {
+        return;
+      }
+      void refreshGmailLists();
+    });
+
     es.addEventListener('initial_sync_complete', (event) => {
       console.log('Initial sync complete', event.data);
-      toast.success('Historical sync complete! Your mailbox is up to date.');
+      try {
+        const data = JSON.parse(event.data);
+        toast.success(data.bodiesQueued
+          ? 'Gmail email list synced.'
+          : 'Historical sync complete! Your mailbox is up to date.');
+      } catch {
+        // The cache can still be refreshed if the optional notification data was malformed.
+      }
       queryClient.invalidateQueries({ queryKey: ['emails'] });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       queryClient.invalidateQueries({ queryKey: ['labels'] });
@@ -140,6 +182,7 @@ export function useSSE() {
     };
 
     return () => {
+      closed = true;
       es.close();
       eventSourceRef.current = null;
     };

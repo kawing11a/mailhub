@@ -12,13 +12,14 @@ import { useUIStore } from '@/stores/uiStore';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { ArrowLeft, AlertTriangle, Download, Forward, Inbox, Loader2, Mail, MoreHorizontal, Paperclip, Reply, ReplyAll, RotateCcw, Trash2, ShieldAlert, ShieldCheck, ListFilter } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { EmailExplainPanel } from './EmailExplainPanel';
 import { EmailToolbox } from './EmailToolbox';
 import { RuleModal } from '@/components/rules/RuleModal';
 import { EmailActionMenu, type EmailActionMenuItem } from './EmailActionMenu';
 import type { Prisma } from '@prisma/client';
+import type { GmailBodySyncStatus } from '@/lib/queue/client';
 import type { EmailRuleDefinition } from '@/lib/rules/types';
 
 type EmailViewerData = Prisma.EmailGetPayload<{
@@ -28,7 +29,7 @@ type EmailViewerData = Prisma.EmailGetPayload<{
     attachments: { select: { id: true; filename: true; contentType: true; sizeBytes: true; cid: true } };
     emailLabels: { include: { label: { select: { id: true; name: true; color: true } } } };
   };
-}>;
+}> & { bodySyncStatus?: GmailBodySyncStatus };
 
 const emailContentStyles = `
   html { max-width: 100%; overflow-x: auto; }
@@ -80,14 +81,32 @@ export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
   const [initialRuleData, setInitialRuleData] = useState<Partial<EmailRuleDefinition> | null>(null);
 
   const queryClient = useQueryClient();
+  const openedEmailUrl = useRef<string | undefined>(undefined);
+  const emailQueryKey = ['email', emailId];
+  const emailUrl = `/api/accounts/${selectedAccountId}/emails/${emailId}`;
   const { data: email, isLoading } = useQuery<EmailViewerData>({
-    queryKey: ['email', emailId],
-    queryFn: async () => {
-      const res = await fetch(`/api/accounts/${selectedAccountId}/emails/${emailId}`);
+    queryKey: emailQueryKey,
+    queryFn: async ({ signal }) => {
+      const url = openedEmailUrl.current === emailUrl ? emailUrl + '?bodyRefresh=1' : emailUrl;
+      const res = await fetch(url, { signal });
       if (!res.ok) throw new Error('Failed to fetch email');
+      const data = await res.json();
+      openedEmailUrl.current = emailUrl;
+      return data;
+    },
+    refetchOnMount: (query) => query.state.data?.bodySyncStatus ? 'always' : true,
+    refetchInterval: (query) => query.state.data?.bodySyncStatus === 'pending' ? 2000 : false,
+    enabled: !!emailId && !!selectedAccountId,
+  });
+
+  const retryGmailBody = useMutation({
+    mutationFn: async (): Promise<EmailViewerData> => {
+      const res = await fetch(emailUrl + '?retryGmailBody=1&bodyRefresh=1');
+      if (!res.ok) throw new Error('Failed to retry Gmail download');
       return res.json();
     },
-    enabled: !!emailId && !!selectedAccountId,
+    onSuccess: (data) => queryClient.setQueryData(['email', data.id], data),
+    onError: () => toast.error('Could not retry the message download.'),
   });
 
   const { data: labelsData } = useQuery({
@@ -505,23 +524,27 @@ export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <EmailToolbox
-            accountId={email.accountId || selectedAccountId || undefined}
-            emailSubject={email.subject || ''}
-            emailText={email.body?.bodyText || email.snippet || ''}
-            explanation={{ isOpen: isExplainOpen, onToggle: () => setIsExplainOpen((open) => !open) }}
-          />
-          <div className="w-px h-6 bg-gray-200 mx-1" />
-          <button onClick={handleReply} className="p-2 text-gray-600 hover:bg-gray-100 rounded-md transition-colors" title="Reply">
-            <Reply className="w-5 h-5" />
-          </button>
-          <button onClick={handleReplyAll} className="p-2 text-gray-600 hover:bg-gray-100 rounded-md transition-colors" title="Reply All">
-            <ReplyAll className="w-5 h-5" />
-          </button>
-          <button onClick={handleForward} className="p-2 text-gray-600 hover:bg-gray-100 rounded-md transition-colors" title="Forward">
-            <Forward className="w-5 h-5" />
-          </button>
-          <div className="w-px h-6 bg-gray-200 mx-1" />
+          {!email.bodySyncStatus && (
+            <>
+              <EmailToolbox
+                accountId={email.accountId || selectedAccountId || undefined}
+                emailSubject={email.subject || ''}
+                emailText={email.body?.bodyText || email.snippet || ''}
+                explanation={{ isOpen: isExplainOpen, onToggle: () => setIsExplainOpen((open) => !open) }}
+              />
+              <div className="w-px h-6 bg-gray-200 mx-1" />
+              <button onClick={handleReply} className="p-2 text-gray-600 hover:bg-gray-100 rounded-md transition-colors" title="Reply">
+                <Reply className="w-5 h-5" />
+              </button>
+              <button onClick={handleReplyAll} className="p-2 text-gray-600 hover:bg-gray-100 rounded-md transition-colors" title="Reply All">
+                <ReplyAll className="w-5 h-5" />
+              </button>
+              <button onClick={handleForward} className="p-2 text-gray-600 hover:bg-gray-100 rounded-md transition-colors" title="Forward">
+                <Forward className="w-5 h-5" />
+              </button>
+              <div className="w-px h-6 bg-gray-200 mx-1" />
+            </>
+          )}
           {email.folder === 'TRASH' && (
             <button
               type="button"
@@ -683,7 +706,25 @@ export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
       {/* Body Content & Side Explanation Panel Layout */}
       <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @3xl:flex-row">
         <div className="min-h-0 min-w-0 flex-1 overflow-auto p-6">
-          {email.body?.bodyHtml ? (
+          {email.bodySyncStatus === 'pending' || retryGmailBody.isPending ? (
+            <div role="status" className="flex items-center gap-2 text-sm text-gray-600">
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+              Downloading message from Gmail…
+            </div>
+          ) : email.bodySyncStatus === 'unavailable' ? (
+            <p role="status" className="text-sm text-gray-600">This message is no longer available in Gmail.</p>
+          ) : email.bodySyncStatus === 'failed' ? (
+            <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-gray-600">
+              <span>Could not download this message from Gmail.</span>
+              <button
+                type="button"
+                className="font-medium text-accent-700 underline underline-offset-2"
+                onClick={() => retryGmailBody.mutate()}
+              >
+                Retry
+              </button>
+            </div>
+          ) : email.body?.bodyHtml ? (
             <iframe
               title="Email Content"
               className="block h-full w-full min-w-0 max-w-full border-none"
