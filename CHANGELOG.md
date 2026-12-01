@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0] - 2026-12-01
+
+### Added
+
+- prioritize background body sync
+
+
 ## [0.5.2] - 2026-11-27
 
 ### Changed
