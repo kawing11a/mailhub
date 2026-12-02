@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1] - 2026-12-02
+
+### Fixed
+
+- poll from latest receipt time
+
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
