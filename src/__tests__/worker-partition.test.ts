@@ -30,14 +30,20 @@ jest.mock('@/lib/queue/workers/sync', () => ({
 }));
 jest.mock('@/lib/queue/workers/search', () => ({ searchWorker: { close: jest.fn() } }));
 jest.mock('@/lib/queue/workers/summary', () => ({ summaryWorker: { close: jest.fn() } }));
-jest.mock('@/lib/gmail/sync-manager', () => ({ gmailSyncManager: { shutdown: jest.fn() } }));
+jest.mock('@/lib/queue/workers/attachment-download', () => ({ attachmentDownloadWorker: { close: jest.fn() } }));
+jest.mock('@/lib/queue/attachment-download-recovery', () => ({ startAttachmentDownloadRecovery: jest.fn() }));
+jest.mock('@/lib/gmail/sync-manager', () => ({
+  gmailSyncManager: { initializeAccount: jest.fn().mockResolvedValue(undefined), shutdown: jest.fn() },
+}));
 jest.mock('@/lib/queue/client', () => ({ enqueueInitialSync: jest.fn() }));
 
 import { prisma } from '@/lib/db/prisma';
-import { initMeilisearch } from '@/lib/search/meilisearch';
+import { configureEmailEmbedder, initMeilisearch } from '@/lib/search/meilisearch';
 import { enqueueInitialSync } from '@/lib/queue/client';
 import { ensureSyncWorkersForPartitions } from '@/lib/queue/workers/sync';
 import { imapManager } from '@/lib/imap/connection-manager';
+import { redis } from '@/lib/redis';
+import { gmailSyncManager } from '@/lib/gmail/sync-manager';
 
 describe('worker bootstrap partition routing', () => {
   beforeEach(() => {
@@ -71,6 +77,37 @@ describe('worker bootstrap partition routing', () => {
       id: 'account-1',
       workerPartition: 'worker-1',
     });
+  });
+
+  it('starts mail sync and writes a heartbeat while Meilisearch settings are pending', async () => {
+    jest.mocked(configureEmailEmbedder).mockReturnValueOnce(new Promise(() => {}));
+
+    await jest.isolateModulesAsync(async () => {
+      await import('@/worker');
+      await jest.advanceTimersByTimeAsync(30_001);
+    });
+
+    expect(configureEmailEmbedder).toHaveBeenCalledWith(true);
+    expect(enqueueInitialSync).toHaveBeenCalledTimes(1);
+    expect(redis.set).toHaveBeenCalledWith('worker:worker-1:heartbeat', expect.any(Number), 'EX', 60);
+  });
+
+  it('starts polling Gmail before queuing any historical sync jobs', async () => {
+    const first = { id: 'gmail-1', provider: 'gmail', workerPartition: 'worker-1' };
+    const second = { id: 'gmail-2', provider: 'gmail', workerPartition: 'worker-1' };
+    (prisma.emailAccount.findMany as jest.Mock).mockResolvedValueOnce([first, second]);
+
+    await jest.isolateModulesAsync(async () => {
+      await import('@/worker');
+      await jest.advanceTimersByTimeAsync(1);
+    });
+
+    const initialize = jest.mocked(gmailSyncManager.initializeAccount);
+    expect(initialize).toHaveBeenNthCalledWith(1, first);
+    expect(initialize).toHaveBeenNthCalledWith(2, second);
+    expect(initialize.mock.invocationCallOrder[1]).toBeLessThan(
+      jest.mocked(enqueueInitialSync).mock.invocationCallOrder[0]
+    );
   });
 
   it('starts consumers for every stored partition in default worker mode', async () => {

@@ -71,3 +71,28 @@ describe('IMAP worker connection SSRF guard', () => {
     expect(ImapFlow).not.toHaveBeenCalled();
   });
 });
+
+it('handles socket error events on short-lived IMAP connections', async () => {
+  const { ImapFlow: RealImapFlow } = jest.requireActual<typeof import('imapflow')>('imapflow');
+  const client = new RealImapFlow({ host: 'imap.example.com', port: 993, logger: false });
+  jest.spyOn(client, 'connect').mockResolvedValue(undefined);
+  const logout = jest.spyOn(client, 'logout').mockResolvedValue(undefined);
+  jest.mocked(ImapFlow).mockImplementationOnce(() => client);
+  jest.mocked(resolveSafeOutboundHost).mockResolvedValueOnce({
+    address: '93.184.215.14',
+    family: 4,
+    servername: 'imap.example.com',
+  });
+  jest.mocked(prisma.emailAccount.findUnique).mockResolvedValueOnce(
+    unsafeAccount as unknown as Parameters<typeof imapManager.initializeAccount>[0]
+  );
+  const timeout = new Error('read ETIMEDOUT');
+
+  const operation = withImapConnection('account-1', async (connection) => {
+    expect(() => connection.emit('error', timeout)).not.toThrow();
+    throw timeout;
+  }, { propagateErrors: true });
+
+  await expect(operation).rejects.toBe(timeout);
+  expect(logout).toHaveBeenCalledTimes(1);
+});

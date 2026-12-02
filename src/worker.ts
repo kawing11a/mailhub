@@ -47,15 +47,21 @@ async function initializeImapConnections(accounts: EmailAccount[]): Promise<void
   );
 }
 
-async function bootstrap() {
-  console.log(`Bootstrapping Worker [Partition: ${WORKER_PARTITION}]`);
-
-  // 1. Initialize dependencies
+async function initializeEmailSearch(): Promise<void> {
   await initMeilisearch();
   const systemPreferences = await getSystemPreferences();
   await configureEmailEmbedder(systemPreferences.semanticSearchEnabled);
+}
 
-  // 2. Fetch accounts assigned to this partition
+async function bootstrap() {
+  console.log(`Bootstrapping Worker [Partition: ${WORKER_PARTITION}]`);
+
+  // Search settings can queue behind indexing jobs during recovery.
+  void initializeEmailSearch().catch((error) => {
+    console.error('Failed to initialize email search in worker:', error);
+  });
+
+  // Fetch accounts assigned to this partition.
   const accounts = await prisma.emailAccount.findMany({
     where: {
       isActive: true,
@@ -68,9 +74,10 @@ async function bootstrap() {
     ensureSyncWorkersForPartitions(accounts.map((account) => account.workerPartition));
   }
 
-  // Establish IDLE listeners before the serial historical jobs. Otherwise an
-  // account later in a 200-account queue cannot receive new mail until all
-  // earlier backfills finish.
+  // Start live listeners before the serial backfill jobs so new mail does not wait in that queue.
+  for (const account of accounts) {
+    if (account.provider === 'gmail') await gmailSyncManager.initializeAccount(account);
+  }
   await initializeImapConnections(accounts);
 
   // After initializing connections, enqueue initial sync for each account
@@ -79,7 +86,7 @@ async function bootstrap() {
     await enqueueInitialSync(account);
   }
 
-  // 3. Setup heartbeat mechanism
+  // Send a heartbeat once mailbox listeners and sync jobs are ready.
   const heartbeat = setInterval(async () => {
     try {
       await redis.set(`worker:${WORKER_PARTITION}:heartbeat`, Date.now(), 'EX', 60);
@@ -88,7 +95,7 @@ async function bootstrap() {
     }
   }, 30000);
 
-  // 4. Graceful shutdown handler
+  // Graceful shutdown handler.
   let shuttingDown = false;
   const shutdown = async (signal: NodeJS.Signals) => {
     if (shuttingDown) return;

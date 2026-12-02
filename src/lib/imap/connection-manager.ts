@@ -157,6 +157,9 @@ export async function withImapConnection<T>(
       auth,
       logger: false,
     });
+    client.on('error', (error: Error) => {
+      console.error(`IMAP connection error for account ${accountId}:`, error);
+    });
     await client.connect();
   } catch (error) {
     console.error(`Failed to open IMAP connection for account ${accountId}:`, error);
