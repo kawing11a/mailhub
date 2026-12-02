@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.2] - 2026-12-02
+
+### Fixed
+
+- preserve sender and confirm before sending
+
+
 ## [0.6.1] - 2026-12-02
 
 ### Fixed
