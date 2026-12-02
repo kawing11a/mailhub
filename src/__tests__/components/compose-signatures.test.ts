@@ -33,11 +33,11 @@ jest.mock('@/hooks/useFavouriteMutations', () => ({
 }));
 
 jest.mock('@/hooks/useSignatures', () => ({
-  useSignatures: () => mockUseSignatures(),
+  useSignatures: (accountId: string | undefined) => mockUseSignatures(accountId),
 }));
 
 jest.mock('@/hooks/useDraftAutosave', () => ({
-  useDraftAutosave: () => mockUseDraftAutosave(),
+  useDraftAutosave: (options: unknown) => mockUseDraftAutosave(options),
 }));
 
 jest.mock('@tanstack/react-query', () => ({
@@ -160,6 +160,8 @@ describe('ComposeModal AI writer guard', () => {
       setSelectedFolder: jest.fn(),
       isComposeModalOpen: true,
       setComposeModalOpen: jest.fn(),
+      composeAccountId: null,
+      setComposeAccountId: jest.fn(),
       composeDraft: null,
       setComposeDraft: jest.fn(),
     });
@@ -186,6 +188,22 @@ describe('ComposeModal AI writer guard', () => {
 
     expect(html).toContain('data-testid="compose-ai-writer"');
     expect(html).toContain('acct-1');
+  });
+
+  it('uses the compose account for signatures and autosave while browsing another mailbox', () => {
+    mockUseAccountStore.mockReturnValue({
+      ...mockUseAccountStore(),
+      selectedAccountId: 'acct-2',
+      composeAccountId: 'acct-1',
+    });
+    mockUseAccounts.mockReturnValue({ data: [buildAccount('acct-2'), buildAccount('acct-1')] });
+
+    renderComposeModal();
+
+    expect(mockUseSignatures).toHaveBeenLastCalledWith('acct-1');
+    expect(mockUseDraftAutosave).toHaveBeenLastCalledWith(expect.objectContaining({
+      snapshot: expect.objectContaining({ accountId: 'acct-1' }),
+    }));
   });
 
   it('does not render the AI writer while accounts are still unavailable', () => {

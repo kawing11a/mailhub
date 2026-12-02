@@ -61,7 +61,9 @@ const DEFAULT_WIDTH = 580;
 const DEFAULT_HEIGHT = 580;
 
 export function ComposeModal() {
-  const { isComposeModalOpen, setComposeModalOpen, selectedAccountId, composeDraft, setComposeDraft } = useAccountStore();
+  const {
+    isComposeModalOpen, setComposeModalOpen, composeAccountId, setComposeAccountId, composeDraft, setComposeDraft,
+  } = useAccountStore();
   const queryClient = useQueryClient();
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
@@ -75,6 +77,7 @@ export function ComposeModal() {
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sendDialogRef = useRef<HTMLDialogElement>(null);
 
   // Modal position (floating mode) — null means anchor bottom-right via CSS
   const [modalPos, setModalPos] = useState<{ x: number; y: number } | null>(null);
@@ -207,9 +210,6 @@ export function ComposeModal() {
     window.addEventListener('mouseup', onMouseUp);
   }, []);
 
-  // Chosen "From" account for THIS message (null = fall back to the active account).
-  const [fromId, setFromId] = useState<string | null>(null);
-
   // Guards the one-time editor hydration so it runs only when the modal opens,
   // never again while the user is typing.
   const hasHydratedRef = useRef(false);
@@ -250,11 +250,16 @@ export function ComposeModal() {
   // Shared accounts query (typed, with favourites metadata) for the From picker.
   const { data: accounts = [] } = useAccounts();
 
-  const activeAccount = accounts.find((a) => a.id === selectedAccountId)
-    ?? accounts[0];
+  const fromAccount = composeAccountId === null
+    ? accounts[0]
+    : accounts.find((account) => account.id === composeAccountId);
 
-  // The account we actually send/save from: the user's pick, else the active one.
-  const fromAccount = accounts.find((a) => a.id === fromId) ?? activeAccount;
+  // A compose session opened from All Emails may have to wait for accounts to load.
+  useEffect(() => {
+    if (isComposeModalOpen && composeAccountId === null && fromAccount) {
+      setComposeAccountId(fromAccount.id);
+    }
+  }, [isComposeModalOpen, composeAccountId, fromAccount, setComposeAccountId]);
 
   // Signatures for current fromAccount
   const { signatures, defaultSignature } = useSignatures(fromAccount?.id);
@@ -345,7 +350,6 @@ export function ComposeModal() {
       setShowCc(!!composeDraft?.cc);
       setShowBcc(!!composeDraft?.bcc);
       setSubject(composeDraft?.subject || '');
-      setFromId(composeDraft?.accountId ?? null);
       setAttachments(
         (composeDraft?.attachments || []).map((att) => ({
           id: att.id || crypto.randomUUID(),
@@ -356,7 +360,7 @@ export function ComposeModal() {
         }))
       );
 
-      const initialAccountId = composeDraft?.accountId || fromAccount?.id;
+      const initialAccountId = composeAccountId ?? fromAccount?.id;
       initializeAutosave(
         composeDraft?.id && initialAccountId
           ? { draftId: composeDraft.id, accountId: initialAccountId }
@@ -460,7 +464,6 @@ export function ComposeModal() {
     setShowCc(false);
     setShowBcc(false);
     setSubject('');
-    setFromId(null);
     setAttachments([]);
     setIsDragging(false);
     editor?.commands.clearContent();
@@ -470,20 +473,25 @@ export function ComposeModal() {
     setComposeModalOpen(false);
   };
 
-  const handleSend = async () => {
-    if (!fromAccount || !to) return;
+  const toList = parseAddresses(to);
+  const ccList = parseAddresses(cc);
+  const bccList = parseAddresses(bcc);
+  const invalidRecipient = [...toList, ...ccList, ...bccList].find((address) => !isValidEmail(address));
 
-    const toList = parseAddresses(to);
-    const ccList = parseAddresses(cc);
-    const bccList = parseAddresses(bcc);
-
-    if (toList.length === 0) return;
-    const invalid = [...toList, ...ccList, ...bccList].find((a) => !isValidEmail(a));
-    if (invalid) {
-      alert(`Invalid email address: ${invalid}`);
+  const requestSend = () => {
+    if (isSending || isClosing || !fromAccount || !toList.length) return;
+    if (invalidRecipient) {
+      alert(`Invalid email address: ${invalidRecipient}`);
       return;
     }
+    sendDialogRef.current?.showModal();
+  };
 
+  const handleSend = async () => {
+    const dialog = sendDialogRef.current;
+    if (!dialog?.open || isSending || isClosing || !fromAccount || !toList.length || invalidRecipient) return;
+
+    dialog.close();
     setIsSending(true);
     cancelScheduledSave();
 
@@ -711,7 +719,7 @@ export function ComposeModal() {
       <div className="flex flex-col flex-1 overflow-hidden">
         <div className="border-b border-gray-100 px-4 py-2 flex items-center text-sm flex-shrink-0">
           <span className="text-gray-500 w-16">From:</span>
-          <FromAddressSelect accounts={accounts} value={fromAccount} onChange={setFromId} />
+          <FromAddressSelect accounts={accounts} value={fromAccount} onChange={setComposeAccountId} />
         </div>
 
         <div className="border-b border-gray-100 px-4 py-2 flex items-center text-sm flex-shrink-0">
@@ -1024,8 +1032,10 @@ export function ComposeModal() {
       <div className="px-4 py-3 bg-gray-50 border-t border-gray-100 flex items-center justify-between flex-shrink-0">
         <div className="flex items-center space-x-2">
           <button
-            onClick={handleSend}
-            disabled={isSending || isClosing || !to || !fromAccount}
+            type="button"
+            onClick={requestSend}
+            aria-haspopup="dialog"
+            disabled={isSending || isClosing || !toList.length || !fromAccount}
             className="bg-accent-600 hover:bg-accent-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-1.5 rounded-md font-medium text-sm flex items-center space-x-2 transition-colors shadow-sm"
           >
             <span>{isSending ? 'Sending...' : 'Send'}</span>
@@ -1127,6 +1137,41 @@ export function ComposeModal() {
         />
       )}
       </div>
+
+      <dialog
+        ref={sendDialogRef}
+        aria-labelledby="compose-send-title"
+        className="mail-surface mail-float mail-rule fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md rounded-xl border p-5 text-gray-900 backdrop:bg-black/40"
+      >
+        <h2 id="compose-send-title" className="text-lg font-semibold">Send this email?</h2>
+        <dl className="my-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+          {[
+            ['From', fromAccount?.emailAddress],
+            ['To', toList.join(', ')],
+            ['Cc', ccList.join(', ')],
+            ['Bcc', bccList.join(', ')],
+            ['Subject', subject.trim() || '(No subject)'],
+          ].map(([label, value]) => value && (
+            <div key={label} className="contents">
+              <dt className="font-medium text-gray-600">{label}</dt>
+              <dd className="break-words">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <form method="dialog" className="flex justify-end gap-2">
+          <button type="submit" className="rounded-md px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-100">
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSend}
+            disabled={!fromAccount || !toList.length || !!invalidRecipient}
+            className="rounded-md bg-accent-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-700 disabled:opacity-50"
+          >
+            Confirm Send
+          </button>
+        </form>
+      </dialog>
     </>
   );
 }

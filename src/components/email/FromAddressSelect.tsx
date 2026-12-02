@@ -92,7 +92,7 @@ export function FromAddressSelect({
         className="flex items-center gap-1.5 rounded bg-gray-100 px-2 py-0.5 text-gray-700 transition-colors hover:bg-gray-200"
       >
         <span className="max-w-[260px] truncate font-medium">
-          {value?.emailAddress || 'Loading...'}
+          {value?.emailAddress || (accounts.length ? 'Select an address' : 'Loading...')}
         </span>
         <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-gray-500" />
       </button>
