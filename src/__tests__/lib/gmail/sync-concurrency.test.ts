@@ -7,6 +7,7 @@ jest.mock('@/lib/db/prisma', () => ({
     email: {
       findFirst: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn(),
     },
   },
 }));
@@ -14,6 +15,7 @@ jest.mock('@/lib/db/prisma', () => ({
 jest.mock('@/lib/gmail/api', () => ({
   getValidAccessToken: jest.fn(),
   fetchMessagesList: jest.fn(),
+  fetchMessageMetadata: jest.fn(),
   fetchMessageFull: jest.fn(),
   fetchMessageRaw: jest.fn(),
 }));
@@ -21,11 +23,12 @@ jest.mock('@/lib/gmail/api', () => ({
 jest.mock('@/lib/runtime-config', () => ({
   runtimeConfig: {
     emailPersistConcurrency: 2,
-    gmailPollIntervalMs: 60_000,
+    gmailPollIntervalMs: 30_000,
   },
 }));
 
 jest.mock('@/lib/queue/client', () => ({
+  enqueueGmailBodySync: jest.fn(),
   searchQueue: { add: jest.fn() },
 }));
 
@@ -46,11 +49,12 @@ import {
   fetchMessageFull,
   fetchMessageRaw,
   fetchMessagesList,
+  fetchMessageMetadata,
   getValidAccessToken,
 } from '@/lib/gmail/api';
 import { GmailSyncManager } from '@/lib/gmail/sync-manager';
 import { IncompleteSyncError } from '@/lib/sync-result';
-import { searchQueue } from '@/lib/queue/client';
+import { enqueueGmailBodySync, searchQueue } from '@/lib/queue/client';
 
 type GmailSyncTestAccess = {
   pollNewEmails: (...args: unknown[]) => Promise<{ processed: number; failed: number }>;
@@ -64,6 +68,8 @@ function getTestAccess(manager: GmailSyncManager): GmailSyncTestAccess {
 const activeAccount = {
   id: 'account-1',
   organizationId: 'org-1',
+  workerPartition: 'worker-1',
+  createdAt: new Date('2026-08-25T20:00:00Z'),
   isActive: true,
   lastSyncedAt: new Date('2026-08-26T00:00:00.000Z'),
 };
@@ -72,6 +78,9 @@ describe('Gmail polling concurrency', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (prisma.emailAccount.findUnique as jest.Mock).mockResolvedValue(activeAccount);
+    (prisma.email.findFirst as jest.Mock).mockReset().mockResolvedValue(null);
+    (prisma.email.findMany as jest.Mock).mockReset().mockResolvedValue([]);
+    jest.mocked(fetchMessagesList).mockReset().mockResolvedValue({ messages: [], resultSizeEstimate: 0 });
     (getValidAccessToken as jest.Mock).mockResolvedValue('access-token');
   });
 
@@ -130,14 +139,16 @@ describe('Gmail polling concurrency', () => {
     expect(fetchMessagesList).toHaveBeenNthCalledWith(2, 'access-token', {
       labelIds: ['INBOX'],
       maxResults: 50,
-      q: 'after:1787702400',
+      q: 'after:1787702100',
       pageToken: 'page-2',
     });
     expect(prisma.emailAccount.update).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves the polling watermark unchanged when a later page cannot be persisted', async () => {
+  it('preserves the earlier search boundary when a later page fails and newer rows were saved', async () => {
     const manager = new GmailSyncManager();
+    const findNewest = prisma.email.findFirst as jest.Mock;
+    findNewest.mockResolvedValueOnce({ receivedAt: new Date('2026-08-25T23:40:00.456Z') });
     (fetchMessagesList as jest.Mock)
       .mockResolvedValueOnce({
         messages: [{ id: 'message-1' }],
@@ -159,6 +170,41 @@ describe('Gmail polling concurrency', () => {
     );
 
     expect(prisma.emailAccount.update).not.toHaveBeenCalled();
+    expect(fetchMessagesList).toHaveBeenNthCalledWith(1, 'access-token', {
+      labelIds: ['INBOX'],
+      maxResults: 50,
+      q: 'after:1787700900',
+    });
+
+    findNewest.mockResolvedValue({ receivedAt: new Date('2026-08-25T23:58:00Z') });
+    await expect(getTestAccess(manager).pollNewEmails('account-1')).resolves.toEqual({ processed: 0, failed: 0 });
+    expect(fetchMessagesList).toHaveBeenNthCalledWith(4, 'access-token', {
+      labelIds: ['INBOX'],
+      maxResults: 50,
+      q: 'after:1787700900',
+    });
+    expect(prisma.emailAccount.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts each folder from its own newest stored receipt time with a five-minute overlap', async () => {
+    const manager = new GmailSyncManager();
+    (prisma.email.findFirst as jest.Mock)
+      .mockResolvedValueOnce({ receivedAt: new Date('2026-08-25T23:40:00.456Z') })
+      .mockResolvedValueOnce({ receivedAt: new Date('2026-08-25T22:00:00Z') });
+
+    await getTestAccess(manager).pollNewEmails('account-1');
+
+    expect(fetchMessagesList).toHaveBeenNthCalledWith(1, 'access-token', {
+      labelIds: ['INBOX'],
+      maxResults: 50,
+      q: 'after:1787700900',
+    });
+    expect(fetchMessagesList).toHaveBeenNthCalledWith(2, 'access-token', {
+      labelIds: ['SPAM'],
+      maxResults: 50,
+      includeSpamTrash: true,
+      q: 'after:1787694900',
+    });
   });
 
   it('limits historical email persistence to the configured concurrency', async () => {
@@ -197,38 +243,67 @@ describe('Gmail polling concurrency', () => {
     expect(maxConcurrentPersistences).toBe(2);
   });
 
-  it('skips Gmail fetches when the provider message already exists locally', async () => {
+  it('skips duplicate Gmail IDs and resumes only the body still pending', async () => {
     const manager = new GmailSyncManager();
-    (prisma.email.findFirst as jest.Mock).mockResolvedValue({
+    const existing = {
       id: 'email-existing',
+      providerMessageId: 'gmail-message-1',
+      gmailBodySync: null,
       folder: 'INBOX',
+    };
+    (prisma.email.findMany as jest.Mock).mockResolvedValue([
+      existing,
+      {
+        id: 'email-pending',
+        providerMessageId: 'gmail-message-2',
+        gmailBodySync: 'NEW',
+        folder: 'INBOX',
+      },
+    ]);
+    (prisma.email.findFirst as jest.Mock).mockResolvedValue(existing);
+    jest.mocked(fetchMessagesList).mockResolvedValueOnce({
+      messages: [
+        { id: 'gmail-message-1', threadId: 'thread-1' },
+        { id: 'gmail-message-2', threadId: 'thread-2' },
+        { id: 'gmail-message-2', threadId: 'thread-2' },
+      ],
+      resultSizeEstimate: 2,
     });
 
-    await expect(
-      getTestAccess(manager).saveMessageMetadata(
-        activeAccount,
-        'access-token',
-        'gmail-message-1',
-        'INBOX',
-        'HISTORICAL'
-      )
-    ).resolves.toBe(true);
+    await expect(getTestAccess(manager).pollNewEmails('account-1')).resolves.toEqual({ processed: 2, failed: 0 });
 
-    expect(prisma.email.findFirst).toHaveBeenCalledWith({
-      where: {
-        accountId: 'account-1',
-        providerMessageId: 'gmail-message-1',
-      },
-      select: {
-        id: true,
-        folder: true,
-        gmailBodySync: true,
-      },
-    });
+    expect(fetchMessageMetadata).not.toHaveBeenCalled();
     expect(fetchMessageFull).not.toHaveBeenCalled();
     expect(fetchMessageRaw).not.toHaveBeenCalled();
-    expect(searchQueue.add).toHaveBeenCalledWith('index-email', {
-      emailId: 'email-existing',
+    expect(searchQueue.add).not.toHaveBeenCalled();
+    expect(enqueueGmailBodySync).toHaveBeenCalledTimes(1);
+    expect(enqueueGmailBodySync).toHaveBeenCalledWith({
+      emailId: 'email-pending',
+      workerPartition: 'worker-1',
     });
   });
+
+  it('refreshes search when a known Gmail message moves to a different folder', async () => {
+    const manager = new GmailSyncManager();
+    (prisma.email.findMany as jest.Mock).mockResolvedValue([
+      { id: 'email-existing', providerMessageId: 'gmail-message-1', gmailBodySync: null, folder: 'INBOX' },
+    ]);
+    (prisma.email.update as jest.Mock).mockResolvedValue({ gmailBodySync: null });
+    jest.mocked(fetchMessagesList)
+      .mockResolvedValueOnce({ messages: [], resultSizeEstimate: 0 })
+      .mockResolvedValueOnce({
+        messages: [{ id: 'gmail-message-1', threadId: 'thread-1' }],
+        resultSizeEstimate: 1,
+      });
+
+    await getTestAccess(manager).pollNewEmails('account-1');
+
+    expect(prisma.email.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'email-existing' },
+      data: { folder: 'SPAM' },
+    }));
+    expect(searchQueue.add).toHaveBeenCalledWith('index-email', { emailId: 'email-existing' });
+    expect(fetchMessageMetadata).not.toHaveBeenCalled();
+  });
+
 });

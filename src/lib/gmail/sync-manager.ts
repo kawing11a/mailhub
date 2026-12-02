@@ -17,7 +17,7 @@ import {
 } from './api';
 import { checkIsHighRisk } from '@/lib/ai/spam-checker';
 import { processRulesForNewEmail } from '@/lib/rules/engine';
-import type { EmailAccount, GmailBodySync } from '@prisma/client';
+import type { Email, EmailAccount, GmailBodySync } from '@prisma/client';
 import { sendAccountPushNotification } from '@/lib/notifications/account-push';
 import { retryAsync } from '@/lib/retry';
 import { IncompleteSyncError, type SyncResult } from '@/lib/sync-result';
@@ -33,6 +33,33 @@ export function extractGmailAttachmentReferences(
 }
 
 type GmailAccount = Pick<EmailAccount, 'id' | 'organizationId' | 'workerPartition'>;
+type StoredGmailMessage = Pick<Email, 'id' | 'folder' | 'gmailBodySync'>;
+
+const gmailPollFolders = ['INBOX', 'SPAM'] as const;
+type GmailPollFolder = typeof gmailPollFolders[number];
+const gmailPollOverlapMs = 5 * 60 * 1000;
+
+async function getGmailPollCutoff(
+  account: EmailAccount,
+  folder: GmailPollFolder,
+  pollStartedAt: Date
+): Promise<number> {
+  const latest = await prisma.email.findFirst({
+    where: {
+      accountId: account.id,
+      folder,
+      providerMessageId: { not: null },
+      receivedAt: { lte: pollStartedAt },
+    },
+    orderBy: { receivedAt: 'desc' },
+    select: { receivedAt: true },
+  });
+
+  const lastPoll = (account.lastSyncedAt ?? account.createdAt).getTime();
+  // A concurrent backfill can save mail newer than the last completed poll.
+  const cutoffMs = Math.min(latest?.receivedAt?.getTime() ?? lastPoll, lastPoll, pollStartedAt.getTime());
+  return Math.floor((cutoffMs - gmailPollOverlapMs) / 1000);
+}
 
 async function publishGmailEmailUpdated(account: GmailAccount, emailId: string): Promise<void> {
   try {
@@ -49,26 +76,41 @@ async function publishGmailEmailUpdated(account: GmailAccount, emailId: string):
 export class GmailSyncManager {
   private pollingIntervals: Map<string, NodeJS.Timeout> = new Map();
   private pollingAccountIds: Set<string> = new Set();
+  private readonly pollingCutoffs = new Map<string, Map<GmailPollFolder, number>>();
+  private readonly pendingFolderIndexes = new Set<string>();
 
   private async persistMessages(
+    account: EmailAccount,
+    accessToken: string,
     messages: Array<{ id: string }>,
-    persist: (message: { id: string }) => Promise<boolean>
+    folder: string,
+    mode: GmailBodySync
   ): Promise<SyncResult> {
+    const gmailIds = [...new Set(messages.map(({ id }) => id))];
+    const storedMessages = await prisma.email.findMany({
+      where: { accountId: account.id, providerMessageId: { in: gmailIds } },
+      select: { id: true, providerMessageId: true, folder: true, gmailBodySync: true },
+    });
+    const storedByGmailId = new Map<string, StoredGmailMessage>();
+    for (const email of storedMessages) {
+      if (email.providerMessageId) storedByGmailId.set(email.providerMessageId, email);
+    }
+
     const result: SyncResult = { processed: 0, failed: 0 };
     let nextMessageIndex = 0;
 
     const worker = async () => {
-      while (nextMessageIndex < messages.length) {
-        const message = messages[nextMessageIndex++];
+      while (nextMessageIndex < gmailIds.length) {
+        const gmailId = gmailIds[nextMessageIndex++];
 
         try {
-          if (await persist(message)) {
+          if (await this.saveMessageMetadata(account, accessToken, gmailId, folder, mode, storedByGmailId.get(gmailId))) {
             result.processed += 1;
           } else {
             result.failed += 1;
           }
         } catch (error) {
-          console.error('Could not save Gmail metadata for ' + message.id, error);
+          console.error('Could not save Gmail metadata for ' + gmailId, error);
           result.failed += 1;
         }
       }
@@ -134,8 +176,8 @@ export class GmailSyncManager {
           if (result.messages && result.messages.length > 0) {
             console.log(`Fetched ${result.messages.length} messages for ${folder} (Account ${accountId})`);
 
-            const pageResult = await this.persistMessages(result.messages, (message) =>
-              this.saveMessageMetadata(account, accessToken, message.id, folder, 'HISTORICAL')
+            const pageResult = await this.persistMessages(
+              account, accessToken, result.messages, folder, 'HISTORICAL'
             );
             syncResult.processed += pageResult.processed;
             syncResult.failed += pageResult.failed;
@@ -155,7 +197,7 @@ export class GmailSyncManager {
   }
 
   /**
-   * Polls for new emails since the last sync.
+   * Polls for new emails around each folder's latest stored receipt time.
    */
   private async pollNewEmails(accountId: string): Promise<SyncResult> {
     if (this.pollingAccountIds.has(accountId)) {
@@ -178,20 +220,19 @@ export class GmailSyncManager {
 
       const pollStartedAt = new Date();
 
-      // Query recent messages in the folders the app keeps current. Gmail's
-      // SPAM label is excluded from ordinary INBOX searches, so it must be
-      // requested separately during recurring sync.
-      const lastDiscoveredAt = account.lastSyncedAt ?? account.createdAt;
-      const q = 'after:' + Math.floor(lastDiscoveredAt.getTime() / 1000);
+      // Keep the same search boundaries after a partial failure, even if newer
+      // rows were already saved. Worker startup backfills history after a restart.
+      const cutoffs = this.pollingCutoffs.get(accountId) ?? new Map<GmailPollFolder, number>();
+      this.pollingCutoffs.set(accountId, cutoffs);
 
-      for (const { labelId, folder } of [
-        { labelId: 'INBOX', folder: 'INBOX' },
-        { labelId: 'SPAM', folder: 'SPAM' },
-      ]) {
+      for (const folder of gmailPollFolders) {
+        const cutoff = cutoffs.get(folder) ?? await getGmailPollCutoff(account, folder, pollStartedAt);
+        cutoffs.set(folder, cutoff);
+        const q = 'after:' + cutoff;
         let pageToken: string | undefined;
         do {
           const result = await fetchMessagesList(accessToken, {
-            labelIds: [labelId],
+            labelIds: [folder],
             maxResults: 50,
             q,
             ...(folder === 'SPAM' && { includeSpamTrash: true }),
@@ -199,9 +240,8 @@ export class GmailSyncManager {
           });
 
           if (result.messages && result.messages.length > 0) {
-            console.log(`Poll: Found ${result.messages.length} new ${folder} messages for account ${accountId}`);
-            const pollResult = await this.persistMessages(result.messages, (message) =>
-              this.saveMessageMetadata(account, accessToken, message.id, folder, 'NEW')
+            const pollResult = await this.persistMessages(
+              account, accessToken, result.messages, folder, 'NEW'
             );
             syncResult.processed += pollResult.processed;
             syncResult.failed += pollResult.failed;
@@ -218,6 +258,7 @@ export class GmailSyncManager {
         where: { id: accountId },
         data: { lastSyncedAt: pollStartedAt },
       });
+      this.pollingCutoffs.delete(accountId);
 
       return syncResult;
     } catch (error) {
@@ -255,23 +296,28 @@ export class GmailSyncManager {
     accessToken: string,
     gmailMessageId: string,
     folder: string,
-    mode: GmailBodySync
+    mode: GmailBodySync,
+    existing: StoredGmailMessage | undefined
   ): Promise<boolean> {
     const workerPartition = account.workerPartition ?? null;
-    const existing = await prisma.email.findFirst({
-      where: { accountId: account.id, providerMessageId: gmailMessageId },
-      select: { id: true, folder: true, gmailBodySync: true },
-    });
 
     if (existing) {
+      let bodySync = existing.gmailBodySync;
       if (existing.folder !== folder) {
-        await prisma.email.update({ where: { id: existing.id }, data: { folder } });
+        const moved = await prisma.email.update({
+          where: { id: existing.id },
+          data: { folder },
+          select: { gmailBodySync: true },
+        });
+        bodySync = moved.gmailBodySync;
+        if (!bodySync) this.pendingFolderIndexes.add(existing.id);
         await publishGmailEmailUpdated(account, existing.id);
       }
-      if (existing.gmailBodySync) {
+      if (bodySync) {
         await enqueueGmailBodySync({ emailId: existing.id, workerPartition });
-      } else {
+      } else if (mode === 'HISTORICAL' || this.pendingFolderIndexes.has(existing.id)) {
         await searchQueue.add('index-email', { emailId: existing.id });
+        this.pendingFolderIndexes.delete(existing.id);
       }
       return true;
     }
@@ -298,9 +344,11 @@ export class GmailSyncManager {
     const receivedAt = resolveImapReceivedAt(providerDate, null);
     const threadId = await resolveThreadId(messageId, parsed.inReplyTo, parsed.referencesHeader, account.organizationId);
     const uid = /^[\da-f]+$/i.test(gmailMessageId) ? BigInt('0x' + gmailMessageId) : null;
-    const gmailBodySync: GmailBodySync = mode === 'NEW' || (
-      !account.lastSyncedAt && providerDate !== null && providerDate >= account.createdAt
-    ) ? 'NEW' : 'HISTORICAL';
+    const receivedAfterConnection = providerDate !== null && providerDate >= account.createdAt;
+    const shouldNotify = mode === 'NEW'
+      ? receivedAfterConnection || providerDate === null
+      : !account.lastSyncedAt && receivedAfterConnection;
+    const gmailBodySync: GmailBodySync = shouldNotify ? 'NEW' : 'HISTORICAL';
 
     const data = {
       accountId: account.id,
@@ -551,6 +599,7 @@ export class GmailSyncManager {
   }
 
   destroyAccount(accountId: string): void {
+    this.pollingCutoffs.delete(accountId);
     const interval = this.pollingIntervals.get(accountId);
     if (interval) {
       clearInterval(interval);
@@ -565,6 +614,8 @@ export class GmailSyncManager {
       clearInterval(interval);
     }
     this.pollingIntervals.clear();
+    this.pollingCutoffs.clear();
+    this.pendingFolderIndexes.clear();
   }
 }
 

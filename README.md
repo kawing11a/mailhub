@@ -155,7 +155,7 @@ Optional worker and database controls use conservative defaults from `.env.examp
 | `SYNC_WORKER_CONCURRENCY` | `1` | Concurrent sync jobs per worker process |
 | `EMAIL_PERSIST_CONCURRENCY` | `3` | Concurrent email persistence operations per account |
 | `IMAP_STARTUP_CONCURRENCY` | `10` | IMAP listener connections opened in parallel at worker startup |
-| `GMAIL_POLL_INTERVAL_MS` | `60000` | Gmail polling interval |
+| `GMAIL_POLL_INTERVAL_MS` | `30000` | Gmail polling interval in milliseconds |
 | `GMAIL_REQUEST_INTERVAL_MS` | `1000` | Minimum local spacing between Gmail API requests for one identity |
 | `IMAP_REQUEST_INTERVAL_MS` | `250` | Minimum local spacing between Outlook/IMAP requests for one account |
 | `IMAP_RECONCILE_INTERVAL_MS` | `300000` | IMAP recovery reconciliation interval |

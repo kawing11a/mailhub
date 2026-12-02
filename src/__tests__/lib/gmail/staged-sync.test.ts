@@ -1,6 +1,6 @@
 jest.mock('@/lib/db/prisma', () => ({
   prisma: {
-    emailAccount: { findUnique: jest.fn() },
+    emailAccount: { findUnique: jest.fn(), update: jest.fn() },
     email: { findFirst: jest.fn(), findUnique: jest.fn(), findUniqueOrThrow: jest.fn(), findMany: jest.fn(), createMany: jest.fn() },
     $transaction: jest.fn(),
   },
@@ -84,6 +84,33 @@ it('commits sender and subject for a listed message before queuing its body', as
     .toBeGreaterThan(database.email.createMany.mock.invocationCallOrder[0]);
   expect(fetchMessageFull).not.toHaveBeenCalled();
   expect(fetchMessageRaw).not.toHaveBeenCalled();
+});
+
+it('stores mail from before connection as historical when a poll finds it in the overlap', async () => {
+  const manager = new GmailSyncManager();
+  const database = jest.requireMock('@/lib/db/prisma').prisma;
+  database.emailAccount.findUnique.mockResolvedValue({
+    ...account,
+    createdAt: new Date('2026-08-26T00:00:00Z'),
+  });
+  database.email.findMany.mockResolvedValue([]);
+  database.email.findFirst.mockResolvedValue(null);
+  database.email.findUniqueOrThrow.mockResolvedValue({ id: emailId, gmailBodySync: 'HISTORICAL', providerMessageId: gmailId });
+  database.email.createMany.mockResolvedValue({ count: 1 });
+  jest.mocked(fetchMessagesList)
+    .mockResolvedValueOnce({ messages: [{ id: gmailId, threadId: 'thread-1' }], resultSizeEstimate: 1 })
+    .mockResolvedValueOnce({ messages: [], resultSizeEstimate: 0 });
+  fetchMessageMetadata.mockResolvedValue({
+    internalDate: String(Date.parse('2026-08-25T23:59:00Z')),
+    payload: { headers: [{ name: 'Message-ID', value: messageId }] },
+  });
+
+  const polling = manager as unknown as { pollNewEmails(accountId: string): Promise<unknown> };
+  await polling.pollNewEmails(account.id);
+
+  expect(database.email.createMany).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ gmailBodySync: 'HISTORICAL' }),
+  }));
 });
 
 it('writes the downloaded body to the original row without changing its read or folder state', async () => {
