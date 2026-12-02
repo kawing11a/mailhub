@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.3] - 2026-12-02
+
+### Fixed
+
+- keep mail sync running after errors
+
+
 ## [0.6.2] - 2026-12-02
 
 ### Fixed
