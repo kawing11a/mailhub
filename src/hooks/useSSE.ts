@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { refreshMailboxAccountViews } from '@/lib/email/account-view-cache';
 
 import toast from 'react-hot-toast';
 
@@ -83,6 +84,17 @@ export function useSSE() {
 
     const es = new EventSource('/api/realtime/stream');
     eventSourceRef.current = es;
+
+    es.addEventListener('account_status_changed', (event) => {
+      try {
+        const { accountId, isDisabled } = JSON.parse(event.data);
+        if (typeof accountId === 'string' && typeof isDisabled === 'boolean') {
+          void refreshMailboxAccountViews(queryClient, accountId, isDisabled);
+        }
+      } catch (error) {
+        console.error('Invalid account status event:', error);
+      }
+    });
 
     es.addEventListener('new_email', (event) => {
       console.log('Received new email event', event.data);

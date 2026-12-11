@@ -152,6 +152,8 @@ describe('account service ownership creation', () => {
       color: '#10B981',
       avatarInitials: 'ST',
       isActive: true,
+      isDisabled: false,
+      syncGeneration: 0,
       lastSyncedAt: null,
       initialSyncCompletedAt: null,
       workerPartition: 'worker-1',
@@ -250,6 +252,8 @@ describe('account service ownership creation', () => {
 
   it('removes ownerUserId and encrypted credentials from sanitized account responses', () => {
     const sanitized = sanitizeAccount({
+      isDisabled: false,
+      syncGeneration: 0,
       id: 'account-1',
       organizationId: 'org-1',
       ownerUserId: 'user-1',
@@ -302,6 +306,7 @@ describe('account service ownership creation', () => {
 
     const accessibleAccount = {
       organizationId: 'org-1',
+      isDisabled: false,
       OR: [
         { ownerUserId: 'member-1' },
         { memberAccess: { some: { userId: 'member-1' } } },

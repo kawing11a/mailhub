@@ -11,6 +11,11 @@ services:
       - "5432:5432"
     volumes:
       - mailhub_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
     restart: unless-stopped
 
   redis:
@@ -19,6 +24,11 @@ services:
       - "6379:6379"
     volumes:
       - mailhub_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     restart: unless-stopped
 
   meilisearch:
@@ -48,16 +58,21 @@ services:
 
   mailhub-worker-1:
     image: kawing11a/mailhub:0.6.3
-    command: npm run worker
+    command: ["tsx", "src/worker.ts"]
+    init: true
+    stop_grace_period: 90s
     restart: unless-stopped
     env_file:
       - .env
     environment:
       - WORKER_PARTITION=worker-1
     depends_on:
-      - postgres
-      - redis
-      - meilisearch
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      meilisearch:
+        condition: service_started
     volumes:
       - mailhub_storage:/app/.storage
 
@@ -68,11 +83,16 @@ services:
       - .env
     environment:
       - WORKER_PARTITION=worker-2
-    command: npm run worker
+    command: ["tsx", "src/worker.ts"]
+    init: true
+    stop_grace_period: 90s
     depends_on:
-      - postgres
-      - redis
-      - meilisearch
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      meilisearch:
+        condition: service_started
     volumes:
       - mailhub_storage:/app/.storage
 

@@ -154,7 +154,8 @@ Optional worker and database controls use conservative defaults from `.env.examp
 | `DB_CONNECTION_TIMEOUT_MS` | `10000` | Maximum time to wait for a PostgreSQL connection |
 | `SYNC_WORKER_CONCURRENCY` | `1` | Concurrent sync jobs per worker process |
 | `EMAIL_PERSIST_CONCURRENCY` | `3` | Concurrent email persistence operations per account |
-| `IMAP_STARTUP_CONCURRENCY` | `10` | IMAP listener connections opened in parallel at worker startup |
+| `IMAP_STARTUP_CONCURRENCY` | `3` | IMAP listener connections opened in parallel by each worker's startup scan |
+| `WORKER_STARTUP_JITTER_MS` | `5000` | Upper bound for the random startup delay before mailbox initialization. Set to `0` to start immediately. |
 | `GMAIL_POLL_INTERVAL_MS` | `30000` | Gmail polling interval in milliseconds |
 | `GMAIL_REQUEST_INTERVAL_MS` | `1000` | Minimum local spacing between Gmail API requests for one identity |
 | `IMAP_REQUEST_INTERVAL_MS` | `250` | Minimum local spacing between Outlook/IMAP requests for one account |
@@ -235,6 +236,17 @@ npm run worker
 An email account keeps the `workerPartition` stored with the account. Its initial-sync job is routed to that partition's queue, so existing accounts assigned to `worker-1` remain handled by a worker deployed with `WORKER_PARTITION=worker-1`. Adding workers does not automatically rebalance existing accounts; keep every partition that owns accounts deployed until you deliberately reassign those accounts.
 
 For a ten-worker deployment, start conservatively with `SYNC_WORKER_CONCURRENCY=1` and `EMAIL_PERSIST_CONCURRENCY=3`. `DB_POOL_MAX` is per Node.js process, so budget it across every worker and the web process rather than per email account. The defaults in `.env.example` limit the database pool to five connections per process and use a ten-second pool checkout timeout.
+
+### Restart worker partitions
+
+For planned updates, restart one partition at a time while keeping the web, Redis, and PostgreSQL services up. Set the new worker image tag in Compose before replacing the containers. Use one mailbox-monitoring worker per partition. The `default` worker monitors all active accounts, so deploy it by itself when using that mode.
+
+```bash
+docker compose up -d --no-deps --force-recreate mailhub-worker-1
+docker compose exec -T redis redis-cli GET worker:worker-1:heartbeat
+```
+
+Wait for a heartbeat newer than the replacement container's start time before repeating the commands for `mailhub-worker-2`. The heartbeat confirms that bootstrap completed and catch-up jobs were queued. Check worker logs for individual mailbox connection or authentication failures. When all workers come back after a host restart, startup delays and IMAP retry jitter spread out connection attempts.
 
 ### Outbound host allowlist
 

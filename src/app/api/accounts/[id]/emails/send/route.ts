@@ -5,7 +5,7 @@ import { sendEmail } from '@/lib/smtp/sender';
 import { logActivity } from '@/lib/activity/log';
 import { prisma } from '@/lib/db/prisma';
 import { createEmailSnippet } from '@/lib/email/snippet';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -23,7 +23,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   // Verify account access
   const account = await prisma.emailAccount.findFirst({
-    where: accountAccessWhere(auth, accountId),
+    where: mailboxAccountWhere(auth, accountId),
     select: { id: true, emailAddress: true },
   });
 

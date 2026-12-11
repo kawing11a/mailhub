@@ -33,6 +33,13 @@ export function accountAccessWhere(
   };
 }
 
+export function mailboxAccountWhere(
+  auth: AccountAuth,
+  accountId?: string
+): Prisma.EmailAccountWhereInput {
+  return { ...accountAccessWhere(auth, accountId), isDisabled: false };
+}
+
 export async function assertAccountAccess(
   auth: AccountAuth,
   accountId: string

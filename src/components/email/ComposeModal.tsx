@@ -644,7 +644,7 @@ export function ComposeModal() {
       {/* Fullscreen backdrop overlay */}
       {isFullScreen && (
         <div
-          className="fixed inset-0 bg-black/40 z-40 backdrop-blur-[1px] transition-opacity"
+          className="fixed inset-0 z-40 bg-black/40"
           onClick={() => setIsFullScreen(false)}
         />
       )}

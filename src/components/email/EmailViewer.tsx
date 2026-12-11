@@ -13,6 +13,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { ArrowLeft, AlertTriangle, Download, Forward, Inbox, Loader2, Mail, MoreHorizontal, Paperclip, Reply, ReplyAll, RotateCcw, Trash2, ShieldAlert, ShieldCheck, ListFilter } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+import { EmailBodySkeleton, EmailContentSkeleton } from './EmailSkeletons';
 import toast from 'react-hot-toast';
 import { EmailExplainPanel } from './EmailExplainPanel';
 import { EmailToolbox } from './EmailToolbox';
@@ -67,12 +68,16 @@ function createEmailDocument(html: string) {
 
 interface EmailViewerProps {
   emailId: string;
+  accountId?: string;
   onBack?: () => void;
 }
 
-export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
-  const { selectedAccountId, setComposeModalOpen, setComposeDraft } = useAccountStore();
-  const { showAvatars, timeFormat } = useUIStore();
+export function EmailViewer({ emailId, accountId, onBack }: EmailViewerProps) {
+  const selectedAccountId = useAccountStore((state) => accountId ?? state.selectedAccountId);
+  const setComposeModalOpen = useAccountStore((state) => state.setComposeModalOpen);
+  const setComposeDraft = useAccountStore((state) => state.setComposeDraft);
+  const showAvatars = useUIStore((state) => state.showAvatars);
+  const timeFormat = useUIStore((state) => state.timeFormat);
 
   const [downloadConfirmStep, setDownloadConfirmStep] = useState(0);
   const [pendingDownloadUrl, setPendingDownloadUrl] = useState<string | null>(null);
@@ -98,6 +103,8 @@ export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
     refetchInterval: (query) => query.state.data?.bodySyncStatus === 'pending' ? 2000 : false,
     enabled: !!emailId && !!selectedAccountId,
   });
+  const bodyHtml = email?.body?.bodyHtml;
+  const emailDocument = useMemo(() => bodyHtml ? createEmailDocument(bodyHtml) : undefined, [bodyHtml]);
 
   const retryGmailBody = useMutation({
     mutationFn: async (): Promise<EmailViewerData> => {
@@ -440,14 +447,10 @@ export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
   };
 
   if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <Loader2 className="w-6 h-6 animate-spin text-gray-400" />
-      </div>
-    );
+    return <EmailContentSkeleton />;
   }
 
-  if (!email) {
+  if (!email || (Array.isArray(accountsData) && !accounts.some((account) => account.id === email.accountId))) {
     return (
       <div className="flex items-center justify-center h-full text-gray-500">
         Email not found.
@@ -707,9 +710,9 @@ export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
       <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden @3xl:flex-row">
         <div className="min-h-0 min-w-0 flex-1 overflow-auto p-6">
           {email.bodySyncStatus === 'pending' || retryGmailBody.isPending ? (
-            <div role="status" className="flex items-center gap-2 text-sm text-gray-600">
-              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-              Downloading message from Gmail…
+            <div role="status" className="space-y-4 text-sm text-gray-600">
+              <p>Downloading message from Gmail…</p>
+              <EmailBodySkeleton />
             </div>
           ) : email.bodySyncStatus === 'unavailable' ? (
             <p role="status" className="text-sm text-gray-600">This message is no longer available in Gmail.</p>
@@ -724,11 +727,11 @@ export function EmailViewer({ emailId, onBack }: EmailViewerProps) {
                 Retry
               </button>
             </div>
-          ) : email.body?.bodyHtml ? (
+          ) : emailDocument ? (
             <iframe
               title="Email Content"
               className="block h-full w-full min-w-0 max-w-full border-none"
-              srcDoc={createEmailDocument(email.body.bodyHtml)}
+              srcDoc={emailDocument}
               sandbox="allow-popups allow-same-origin"
               onLoad={(event) => {
                 event.currentTarget.contentDocument?.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((link) => {

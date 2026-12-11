@@ -4,7 +4,7 @@ import { authenticate, apiResponse, apiError } from '@/lib/auth/middleware';
 import { updateEmailSchema } from '@/lib/validation';
 import { logActivity } from '@/lib/activity/log';
 import { deleteOnServer, moveToTrashOnServer } from '@/lib/email/server-sync';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 import type { GmailBodySyncStatus } from '@/lib/queue/client';
 
 interface RouteParams {
@@ -21,13 +21,13 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
 
   if (accountId !== 'all' && accountId !== 'new-emails') {
     const account = await prisma.emailAccount.findFirst({
-      where: accountAccessWhere(auth, accountId),
+      where: mailboxAccountWhere(auth, accountId),
       select: { id: true },
     });
     if (!account) return apiError('Account not found', 404);
     where.accountId = accountId;
   } else {
-    where.account = accountAccessWhere(auth);
+    where.account = mailboxAccountWhere(auth);
   }
 
   const email = await prisma.email.findFirst({
@@ -105,13 +105,13 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
   if (accountId !== 'all' && accountId !== 'new-emails') {
     const account = await prisma.emailAccount.findFirst({
-      where: accountAccessWhere(auth, accountId),
+      where: mailboxAccountWhere(auth, accountId),
       select: { id: true },
     });
     if (!account) return apiError('Account not found', 404);
     where.accountId = accountId;
   } else {
-    where.account = accountAccessWhere(auth);
+    where.account = mailboxAccountWhere(auth);
   }
 
   try {
@@ -145,13 +145,13 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
 
   if (accountId !== 'all' && accountId !== 'new-emails') {
     const account = await prisma.emailAccount.findFirst({
-      where: accountAccessWhere(auth, accountId),
+      where: mailboxAccountWhere(auth, accountId),
       select: { id: true },
     });
     if (!account) return apiError('Account not found', 404);
     where.accountId = accountId;
   } else {
-    where.account = accountAccessWhere(auth);
+    where.account = mailboxAccountWhere(auth);
   }
 
   const email = await prisma.email.findFirst({ where });

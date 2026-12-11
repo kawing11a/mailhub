@@ -15,8 +15,8 @@ interface ComposeAiWriterProps {
 export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, replySubject, replyBody }: ComposeAiWriterProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [prompt, setPrompt] = useState('');
-  const [tone, setTone] = useState('Professional');
-  const [length, setLength] = useState('Medium');
+  const [tone, setTone] = useState('Concise');
+  const [length, setLength] = useState('Short');
   const [mode, setMode] = useState<'generate' | 'rewrite' | 'proofread' | 'expand' | 'shorten'>('generate');
   const [isLoading, setIsLoading] = useState(false);
   const [generatedResult, setGeneratedResult] = useState('');
@@ -80,15 +80,15 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
       </button>
 
       {isOpen && (
-        <div className="absolute right-0 bottom-full mb-2 w-80 sm:w-96 bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-purple-100 dark:border-purple-900/40 p-4 z-50 animate-in fade-in slide-in-from-bottom-2">
-          <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-2 mb-3">
-            <div className="flex items-center gap-1.5 font-semibold text-sm text-purple-900 dark:text-purple-300">
+        <div className="absolute right-0 bottom-full mb-2 w-80 sm:w-96 bg-white scheme-only-light rounded-xl shadow-2xl border border-purple-100 p-4 z-50 animate-in fade-in slide-in-from-bottom-2">
+          <div className="flex items-center justify-between border-b border-gray-100 pb-2 mb-3">
+            <div className="flex items-center gap-1.5 font-semibold text-sm text-purple-900">
               <Wand2 className="w-4 h-4 text-purple-600" />
               <span>AI Email Writer</span>
             </div>
             <button
               onClick={() => setIsOpen(false)}
-              className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs"
+              className="text-gray-400 hover:text-gray-600 text-xs"
             >
               ✕
             </button>
@@ -98,14 +98,14 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
             {/* Mode selection */}
             <div>
               <label className="block text-gray-500 font-medium mb-1">Mode</label>
-              <div className="grid grid-cols-3 gap-1 bg-gray-50 dark:bg-gray-800 p-1 rounded-lg">
+              <div className="grid grid-cols-3 gap-1 bg-gray-50 p-1 rounded-lg">
                 <button
                   type="button"
                   onClick={() => setMode('generate')}
                   className={`py-1 px-2 text-center rounded font-medium ${
                     mode === 'generate'
                       ? 'bg-purple-600 text-white shadow-xs'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      : 'text-gray-600 hover:bg-gray-100'
                   }`}
                 >
                   Generate
@@ -116,7 +116,7 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
                   className={`py-1 px-2 text-center rounded font-medium ${
                     mode === 'rewrite'
                       ? 'bg-purple-600 text-white shadow-xs'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      : 'text-gray-600 hover:bg-gray-100'
                   }`}
                 >
                   Rewrite
@@ -127,7 +127,7 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
                   className={`py-1 px-2 text-center rounded font-medium ${
                     mode === 'proofread'
                       ? 'bg-purple-600 text-white shadow-xs'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      : 'text-gray-600 hover:bg-gray-100'
                   }`}
                 >
                   Proofread
@@ -149,7 +149,7 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
                     ? 'e.g. Thank John for the invoice and request updated timeline...'
                     : 'e.g. Make it more concise and polite...'
                 }
-                className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
+                className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
               />
             </div>
 
@@ -160,7 +160,7 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
                 <select
                   value={tone}
                   onChange={(e) => setTone(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-purple-500"
+                  className="w-full px-2.5 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-gray-900 focus:ring-2 focus:ring-purple-500"
                 >
                   <option value="Professional">Professional</option>
                   <option value="Friendly">Friendly</option>
@@ -174,7 +174,7 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
                 <select
                   value={length}
                   onChange={(e) => setLength(e.target.value)}
-                  className="w-full px-2.5 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-purple-500"
+                  className="w-full px-2.5 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-gray-900 focus:ring-2 focus:ring-purple-500"
                 >
                   <option value="Short">Short</option>
                   <option value="Medium">Medium</option>
@@ -207,9 +207,9 @@ export function ComposeAiWriter({ accountId, onApplyDraft, currentContent, reply
 
             {/* Result Preview */}
             {generatedResult && (
-              <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
+              <div className="mt-3 pt-3 border-t border-gray-100">
                 <label className="block text-gray-500 font-medium mb-1">AI Generated Preview</label>
-                <div className="p-2.5 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-900/30 rounded-lg max-h-36 overflow-y-auto text-gray-800 dark:text-gray-200 whitespace-pre-wrap leading-relaxed text-xs">
+                <div className="p-2.5 bg-purple-50/50 border border-purple-100 rounded-lg max-h-36 overflow-y-auto text-gray-800 whitespace-pre-wrap leading-relaxed text-xs">
                   {generatedResult}
                 </div>
                 <div className="flex gap-2 mt-2">

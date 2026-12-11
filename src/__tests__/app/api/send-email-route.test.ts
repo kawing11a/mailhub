@@ -241,6 +241,7 @@ describe('POST sent email', () => {
       where: {
         id: 'hidden-account',
         organizationId: 'org-1',
+        isDisabled: false,
         OR: [
           { ownerUserId: 'member-1' },
           { memberAccess: { some: { userId: 'member-1' } } },

@@ -3,7 +3,7 @@ import { meilisearch } from '@/lib/search/meilisearch';
 import type { SearchParams } from 'meilisearch';
 import { authenticate } from '@/lib/auth/middleware';
 import { prisma } from '@/lib/db/prisma';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 import { getSystemPreferences } from '@/lib/settings/system-preferences';
 
 function filterEquals(field: string, value: string) {
@@ -52,31 +52,18 @@ export async function GET(req: NextRequest) {
 
     const filter: Array<string | string[]> = [filterEquals('organizationId', organizationId)];
 
-    if (auth.role !== 'admin') {
-      const accessibleAccounts = await prisma.emailAccount.findMany({
-        where: accountAccessWhere(auth, accountId || undefined),
-        select: { id: true },
-      });
-
-      if (accountId && accessibleAccounts.length === 0) {
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-      }
-
-      if (accessibleAccounts.length === 0) {
-        return NextResponse.json(emptySearchResult(query, limit, offset));
-      }
-
-      const accessibleAccountFilters = accessibleAccounts.map(({ id }) =>
-        filterEquals('accountId', id)
-      );
-      filter.push(
-        accessibleAccountFilters.length === 1
-          ? accessibleAccountFilters[0]
-          : accessibleAccountFilters
-      );
-    } else if (accountId) {
-      filter.push(filterEquals('accountId', accountId));
+    const accessibleAccounts = await prisma.emailAccount.findMany({
+      where: mailboxAccountWhere(auth, accountId || undefined),
+      select: { id: true },
+    });
+    if (accountId && accessibleAccounts.length === 0) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
+    if (accessibleAccounts.length === 0) {
+      return NextResponse.json(emptySearchResult(query, limit, offset));
+    }
+    const accountFilters = accessibleAccounts.map(({ id }) => filterEquals('accountId', id));
+    filter.push(accountFilters.length === 1 ? accountFilters[0] : accountFilters);
 
     if (folder) {
       filter.push(filterEquals('folder', folder));

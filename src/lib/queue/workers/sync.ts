@@ -28,6 +28,7 @@ export interface SyncJobPayload {
   folder: string; // 'ALL', 'INBOX', 'SENT', 'DRAFTS', 'TRASH'
   // Legacy imap-sync jobs did not include this. DB ownership remains authoritative.
   workerPartition?: string;
+  syncGeneration?: number;
 }
 
 const IMAP_CONNECTION_WAIT_MS = 30_000;
@@ -61,7 +62,8 @@ async function processSyncJob(
       });
       console.log('Fetched account from prisma.');
       
-      if (!account) return;
+      if (!account || account.isDisabled || account.isActive === false) return;
+      if ((job.data.syncGeneration ?? 0) !== (account.syncGeneration ?? 0)) return;
 
       const accountPartition = account.workerPartition || 'default';
       if (isLegacyQueue || accountPartition !== workerPartition) {
@@ -106,13 +108,14 @@ async function processSyncJob(
       }
       
       // Update account sync timestamp
-      await prisma.emailAccount.update({
-        where: { id: accountId },
+      const { count } = await prisma.emailAccount.updateMany({
+        where: { id: accountId, isDisabled: false, syncGeneration: account.syncGeneration },
         data: { 
           ...(account.provider !== 'gmail' && { lastSyncedAt: new Date() }),
           ...(account.initialSyncCompletedAt ? {} : { initialSyncCompletedAt: new Date() })
         }
       });
+      if (count === 0) return;
 
       if (account.provider !== 'gmail') {
         imapManager.enableReconciliation(accountId);

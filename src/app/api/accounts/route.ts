@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { authenticate, apiResponse, apiError } from '@/lib/auth/middleware';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { accountAccessWhere, mailboxAccountWhere } from '@/lib/accounts/access';
 import { createAccountSchema } from '@/lib/validation';
 import { createAccount, sanitizeAccount } from '@/lib/accounts/service';
 import {
@@ -14,7 +14,9 @@ export async function GET(req: NextRequest) {
   if (auth instanceof Response) return auth;
 
   const accounts = await prisma.emailAccount.findMany({
-    where: accountAccessWhere(auth),
+    where: new URL(req.url).searchParams.get('includeDisabled') === 'true'
+      ? accountAccessWhere(auth)
+      : mailboxAccountWhere(auth),
     orderBy: { createdAt: 'asc' },
     select: {
       id: true,
@@ -24,6 +26,7 @@ export async function GET(req: NextRequest) {
       color: true,
       avatarInitials: true,
       isActive: true,
+      isDisabled: true,
       authError: true,
       lastSyncedAt: true,
       createdAt: true,

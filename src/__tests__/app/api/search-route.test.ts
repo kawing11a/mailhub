@@ -119,6 +119,7 @@ describe('GET /api/emails/search', () => {
     expect(mockFindAccounts).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
+        isDisabled: false,
         OR: [
           { ownerUserId: 'member-1' },
           { memberAccess: { some: { userId: 'member-1' } } },
@@ -142,12 +143,13 @@ describe('GET /api/emails/search', () => {
     });
   });
 
-  it('keeps admin search organization-wide and preserves explicit account and folder filters', async () => {
+  it('checks the enabled account for admin search and preserves explicit account and folder filters', async () => {
     mockAuthenticate.mockResolvedValue({
       userId: 'admin-1',
       organizationId: 'org-1',
       role: 'admin',
     });
+    mockFindAccounts.mockResolvedValueOnce([{ id: 'account-9' }]);
 
     const mockSearch = jest.fn().mockResolvedValue({
       hits: [],
@@ -166,7 +168,10 @@ describe('GET /api/emails/search', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockFindAccounts).not.toHaveBeenCalled();
+    expect(mockFindAccounts).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', id: 'account-9', isDisabled: false },
+      select: { id: true },
+    });
     expect(mockSearch).toHaveBeenCalledWith('hello', {
       limit: 50,
       offset: 0,

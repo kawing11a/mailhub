@@ -1,24 +1,30 @@
 'use client';
 
-import { Suspense, use } from 'react';
+import { Suspense, use, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, usePathname } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { EmailListLoadMore } from '@/components/email/EmailListLoadMore';
 import { EmailRow } from '@/components/email/EmailRow';
-import { EmailViewer } from '@/components/email/EmailViewer';
+import { EmailListSkeleton } from '@/components/email/EmailSkeletons';
+import { LazyEmailViewer } from '@/components/email/LazyEmailViewer';
+import { VirtualEmailRows } from '@/components/email/VirtualEmailRows';
+import { flattenEmailPages } from '@/lib/email/list-pages';
 import { useSummaryStore } from '@/stores/summaryStore';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import type { EmailRowData } from '@/components/email/EmailRow';
 
 type LabelSummary = { id: string; name: string; color: string | null };
+type LabelEmailPage = { emails: EmailRowData[]; page: number; limit: number };
 
 function LabelContent({ labelId }: { labelId: string }) {
   const searchParams = useSearchParams();
   const pathname = usePathname();
   const selectedEmailId = searchParams.get('emailId');
   const openSummaryModal = useSummaryStore((s) => s.openSummaryModal);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
-  const handleSelectEmail = (id: string | null) => {
-    const newParams = new URLSearchParams(searchParams.toString());
+  const handleSelectEmail = useCallback((id: string | null) => {
+    const newParams = new URLSearchParams(window.location.search);
     if (id) {
       newParams.set('emailId', id);
     } else {
@@ -27,7 +33,11 @@ function LabelContent({ labelId }: { labelId: string }) {
     const queryString = newParams.toString();
     const url = queryString ? `${pathname}?${queryString}` : pathname;
     window.history.pushState(null, '', url);
-  };
+  }, [pathname]);
+
+  const handleRowClick = useCallback((email: EmailRowData) => {
+    handleSelectEmail(email.id);
+  }, [handleSelectEmail]);
 
   const { data: labelData } = useQuery<{ labels: LabelSummary[] }>({
     queryKey: ['labels'],
@@ -39,16 +49,28 @@ function LabelContent({ labelId }: { labelId: string }) {
 
   const label = labelData?.labels?.find((l) => l.id === labelId);
 
-  const { data: emailsData, isLoading } = useQuery<{ emails: EmailRowData[] }>({
+  const {
+    data,
+    isLoading,
+    isLoadingError,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    hasNextPage,
+    fetchNextPage,
+    refetch,
+  } = useInfiniteQuery<LabelEmailPage>({
     queryKey: ['labelEmails', labelId],
-    queryFn: async () => {
-      const res = await fetch(`/api/labels/${labelId}/emails`);
+    queryFn: async ({ pageParam, signal }) => {
+      const res = await fetch(`/api/labels/${labelId}/emails?page=${pageParam}&limit=20`, { signal });
       if (!res.ok) throw new Error('Failed to fetch labeled emails');
       return res.json();
     },
+    initialPageParam: 1,
+    getNextPageParam: (page) => page.emails.length === page.limit ? page.page + 1 : undefined,
   });
 
-  const emails = emailsData?.emails || [];
+  const emails = useMemo(() => flattenEmailPages(data?.pages), [data?.pages]);
 
   return (
     <div className="flex min-w-0 flex-1 h-full overflow-hidden">
@@ -75,35 +97,53 @@ function LabelContent({ labelId }: { labelId: string }) {
           </button>
         </div>
         
-        <div className="flex-1 overflow-y-auto">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
           {isLoading ? (
-            <div className="flex justify-center p-8">
-              <Loader2 className="w-6 h-6 animate-spin text-gray-400" />
+            <EmailListSkeleton />
+          ) : isLoadingError ? (
+            <div className="p-8 text-center text-sm text-gray-600">
+              <p>Could not load emails.</p>
+              <button type="button" onClick={() => void refetch()} className="mt-2 font-medium text-accent-700 hover:underline">
+                Retry
+              </button>
             </div>
           ) : emails.length === 0 ? (
             <div className="p-8 text-center text-gray-500">
               No emails with this label.
             </div>
           ) : (
-            <div className="divide-y divide-gray-100">
-              {emails.map((email) => (
-                <EmailRow
-                  key={email.id}
-                  email={email}
-                  onClick={(id) => handleSelectEmail(id)}
-                  isSelected={selectedEmailId === email.id}
+            <>
+              <VirtualEmailRows
+                emails={emails}
+                scrollRef={scrollRef}
+                renderEmail={(email) => (
+                  <EmailRow
+                    email={email}
+                    onClick={handleRowClick}
+                    isSelected={selectedEmailId === email.id}
+                  />
+                )}
+              />
+              {hasNextPage && (
+                <EmailListLoadMore
+                  scrollRef={scrollRef}
+                  isFetching={isFetching}
+                  isFetchingNextPage={isFetchingNextPage}
+                  hasError={isFetchNextPageError}
+                  fetchNextPage={fetchNextPage}
                 />
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
       </div>
 
       <div className="relative min-h-0 min-w-0 flex-1 h-full bg-white">
         {selectedEmailId ? (
-          <EmailViewer 
+          <LazyEmailViewer
             key={selectedEmailId}
-            emailId={selectedEmailId} 
+            emailId={selectedEmailId}
+            accountId="all"
             onBack={() => handleSelectEmail(null)}
           />
         ) : (
@@ -119,8 +159,8 @@ function LabelContent({ labelId }: { labelId: string }) {
 export default function LabelPage({ params }: { params: Promise<{ labelId: string }> }) {
   const { labelId } = use(params);
   return (
-    <Suspense fallback={<div className="flex flex-1 items-center justify-center bg-gray-50/50"><Loader2 className="w-6 h-6 animate-spin text-accent-500" /></div>}>
-      <LabelContent labelId={labelId} />
+    <Suspense fallback={<div className="min-h-0 flex-1 overflow-hidden"><EmailListSkeleton /></div>}>
+      <LabelContent key={labelId} labelId={labelId} />
     </Suspense>
   );
 }

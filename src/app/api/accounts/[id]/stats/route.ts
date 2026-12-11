@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { authenticate, apiResponse, apiError } from '@/lib/auth/middleware';
 import { getAccountStats } from '@/lib/accounts/service';
 import { prisma } from '@/lib/db/prisma';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
   if (id !== 'all') {
     // Verify account belongs to user's org
     const account = await prisma.emailAccount.findFirst({
-      where: accountAccessWhere(auth, id),
+      where: mailboxAccountWhere(auth, id),
       select: { id: true },
     });
 

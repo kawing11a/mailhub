@@ -76,6 +76,7 @@ import {
 
 const memberAccountWhere = {
   organizationId: 'org-1',
+  isDisabled: false,
   OR: [
     { ownerUserId: 'member-1' },
     { memberAccess: { some: { userId: 'member-1' } } },

@@ -2,7 +2,7 @@ import { prisma } from '@/lib/db/prisma';
 import { encrypt, decrypt } from '@/lib/crypto';
 import type { CreateAccountInput, UpdateAccountInput } from '@/lib/validation';
 import type { EmailAccount, Prisma } from '@prisma/client';
-import { accountAccessWhere, type AccountAuth } from '@/lib/accounts/access';
+import { mailboxAccountWhere, type AccountAuth } from '@/lib/accounts/access';
 import { resolveSafeOutboundHost } from '@/lib/network/outbound-host';
 
 // Color palette for auto-assigning account colors
@@ -146,6 +146,7 @@ export function sanitizeAccount(account: EmailAccount) {
   // Strip sensitive fields before returning to client
   const {
     ownerUserId,
+    syncGeneration,
     passwordEncrypted,
     oauthAccessToken,
     oauthRefreshToken,
@@ -183,7 +184,7 @@ export async function updateAccount(
   });
 
   // If connection settings changed, queue a sync
-  if (data.isActive) {
+  if (data.isActive && !account.isDisabled) {
     const { enqueueInitialSync } = await import('@/lib/queue/client');
     await enqueueInitialSync(account);
   }
@@ -201,7 +202,7 @@ export async function deleteAccount(
 }
 
 export async function getAccountStats(accountId: string, auth: AccountAuth) {
-  const accountWhere = accountAccessWhere(
+  const accountWhere = mailboxAccountWhere(
     auth,
     accountId === 'all' ? undefined : accountId
   );

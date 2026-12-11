@@ -4,7 +4,7 @@ import { prisma } from '@/lib/db/prisma';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { parseAddresses } from '@/lib/email/addresses';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -43,7 +43,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
   // Verify account access
   const account = await prisma.emailAccount.findFirst({
-    where: accountAccessWhere(auth, accountId),
+    where: mailboxAccountWhere(auth, accountId),
     select: { id: true, emailAddress: true },
   });
 
@@ -67,7 +67,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
         where: {
           id: emailId,
           isDraft: true,
-          account: accountAccessWhere(auth),
+          account: mailboxAccountWhere(auth),
         },
         select: { id: true },
       });

@@ -466,6 +466,7 @@ export class IMAPConnectionManager {
    * Opens connection, enters IDLE on INBOX.
    */
   async initializeAccount(account: EmailAccount, reconnectAttempts: number = 0): Promise<void> {
+    if (account.isDisabled) return;
     const existingEntry = this.connections.get(account.id);
     if (existingEntry?.isConnected) {
       console.log(`Account ${account.id} already connected, skipping`);
@@ -847,9 +848,12 @@ export class IMAPConnectionManager {
     try {
       const account = await prisma.emailAccount.findUnique({
         where: { id: accountId },
-        select: { lastSyncedAt: true },
+        select: { lastSyncedAt: true, isDisabled: true, isActive: true },
       });
-      if (!account) return;
+      if (!account || account.isDisabled || account.isActive === false) {
+        await this.disposeConnectionEntry(accountId, entry);
+        return;
+      }
 
       const cutoff = new Date();
       const since = account.lastSyncedAt
@@ -905,6 +909,12 @@ export class IMAPConnectionManager {
     const syncResult: SyncResult = { processed: 0, failed: 0 };
 
     try {
+      const account = await prisma.emailAccount.findUnique({
+        where: { id: accountId },
+        select: { isDisabled: true, isActive: true },
+      });
+      if (!account || account.isDisabled || account.isActive === false) return syncResult;
+
       const range = typeof startSeqOrUid === 'number' && endSeq !== undefined
         ? `${startSeqOrUid}:${endSeq}`
         : (startSeqOrUid as number[]).join(',');
@@ -1486,16 +1496,15 @@ export class IMAPConnectionManager {
     }
   }
 
-  /**
-   * Schedule a reconnect with exponential backoff.
-   */
+  /** Spread retries after a provider or network outage. */
   private scheduleReconnect(accountId: string, entry: ConnectionEntry): void {
     if (this.connections.get(accountId) !== entry || entry.reconnectTimer) return;
 
-    const delay = Math.min(
+    const backoff = Math.min(
       BASE_RECONNECT_DELAY_MS * Math.pow(2, entry.reconnectAttempts),
-      MAX_RECONNECT_DELAY_MS
+      MAX_RECONNECT_DELAY_MS / 2
     );
+    const delay = backoff + Math.floor(Math.random() * backoff);
 
     console.log(`Scheduling reconnect for account ${accountId} in ${delay}ms`);
 
@@ -1508,7 +1517,7 @@ export class IMAPConnectionManager {
         const account = await prisma.emailAccount.findUnique({
           where: { id: accountId },
         });
-        if (account && account.isActive) {
+        if (account?.isActive && !account.isDisabled) {
           this.connections.delete(accountId);
           await this.initializeAccount(account, currentAttempts);
           if (entry.reconciliationTimer) clearInterval(entry.reconciliationTimer);

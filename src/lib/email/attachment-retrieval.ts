@@ -81,6 +81,7 @@ export async function getReceivedAttachment(
   const email = (await prisma.email.findFirst({
     where: {
       id: emailId,
+      account: { isDisabled: false },
       attachments: {
         some: { id: attachmentId },
       },

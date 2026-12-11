@@ -1,9 +1,10 @@
 'use client';
 
-import { Suspense, useEffect } from 'react';
+import { Suspense, useCallback, useEffect } from 'react';
 import { useSearchParams, usePathname } from 'next/navigation';
 import { EmailList } from '@/components/email/EmailList';
-import { EmailViewer } from '@/components/email/EmailViewer';
+import { EmailListSkeleton } from '@/components/email/EmailSkeletons';
+import { LazyEmailViewer } from '@/components/email/LazyEmailViewer';
 import { useUIStore } from '@/stores/uiStore';
 import { useAccountStore } from '@/stores/accountStore';
 import { useQueryClient } from '@tanstack/react-query';
@@ -14,8 +15,8 @@ function AllEmailsContent() {
   const pathname = usePathname();
   const selectedEmailId = searchParams.get('emailId');
   const accountIdParam = searchParams.get('accountId');
-  const { readingPane } = useUIStore();
-  const { setSelectedAccountId } = useAccountStore();
+  const readingPane = useUIStore((state) => state.readingPane);
+  const setSelectedAccountId = useAccountStore((state) => state.setSelectedAccountId);
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -35,21 +36,21 @@ function AllEmailsContent() {
     queryClient.invalidateQueries({ queryKey: ['accountStats'] });
   }, [accountIdParam, queryClient]);
 
-  const handleSelectEmail = (id: string | null) => {
-    const newParams = new URLSearchParams(searchParams.toString());
+  const handleSelectEmail = useCallback((id: string | null) => {
+    const newParams = new URLSearchParams(window.location.search);
     if (id) newParams.set('emailId', id);
     else newParams.delete('emailId');
     const queryString = newParams.toString();
     const url = queryString ? `${pathname}?${queryString}` : pathname;
     window.history.pushState(null, '', url);
-  };
+  }, [pathname]);
 
   if (readingPane === 'off') {
     return (
       <div className="flex min-w-0 flex-1 h-full overflow-hidden relative">
         {selectedEmailId ? (
           <div className="absolute inset-0 z-10 flex min-h-0 min-w-0 flex-col bg-white">
-            <EmailViewer key={selectedEmailId} emailId={selectedEmailId} onBack={() => handleSelectEmail(null)} />
+            <LazyEmailViewer key={selectedEmailId} emailId={selectedEmailId} onBack={() => handleSelectEmail(null)} />
           </div>
         ) : (
           <div className="w-full h-full flex flex-col">
@@ -69,7 +70,7 @@ function AllEmailsContent() {
       </div>
       {selectedEmailId && (
         <div className={clsx("relative min-h-0 min-w-0 bg-white", isBottomPane ? "flex-1 border-t border-gray-200" : "flex-1 h-full border-l border-gray-200")}>
-          <EmailViewer key={selectedEmailId} emailId={selectedEmailId} onBack={() => handleSelectEmail(null)} />
+          <LazyEmailViewer key={selectedEmailId} emailId={selectedEmailId} onBack={() => handleSelectEmail(null)} />
         </div>
       )}
     </div>
@@ -78,7 +79,7 @@ function AllEmailsContent() {
 
 export default function AllEmailsPage() {
   return (
-    <Suspense fallback={<div className="flex flex-1 items-center justify-center bg-gray-50/50"><div className="w-6 h-6 animate-spin text-accent-500 border-2 border-current border-t-transparent rounded-full" /></div>}>
+    <Suspense fallback={<div className="min-h-0 flex-1 overflow-hidden"><EmailListSkeleton /></div>}>
       <AllEmailsContent />
     </Suspense>
   );

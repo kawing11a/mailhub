@@ -4,7 +4,7 @@ import { format, isToday } from 'date-fns';
 import clsx from 'clsx';
 import { Paperclip, User, Check, AlertTriangle, Star } from 'lucide-react';
 import { useUIStore } from '@/stores/uiStore';
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { LabelBadge } from '@/components/labels/LabelBadge';
 import { getEmailDisplayTimestamp } from '@/lib/email/timestamps';
 import type { Email, EmailAccount, Label } from '@prisma/client';
@@ -19,7 +19,7 @@ export type EmailRowData = Pick<Email,
 
 interface EmailRowProps {
   email: EmailRowData;
-  onClick: (id: string) => void;
+  onClick: (email: EmailRowData) => void;
   onContextMenu?: (e: React.MouseEvent, email: EmailRowData) => void;
   isSelected?: boolean;
   /** Render a multi-select checkbox zone at the left edge of the row. */
@@ -28,11 +28,11 @@ interface EmailRowProps {
   /** True when any email in the list is checked — keeps all checkboxes visible. */
   selectionActive?: boolean;
   onToggleSelect?: (id: string) => void;
-  onToggleStar?: () => void;
+  onToggleStar?: (email: EmailRowData) => void;
   showAccountBadge?: boolean;
 }
 
-export function EmailRow({
+export const EmailRow = memo(function EmailRow({
   email,
   onClick,
   onContextMenu,
@@ -45,7 +45,8 @@ export function EmailRow({
   showAccountBadge = true,
 }: EmailRowProps) {
   const isUnread = (email.folder === 'INBOX' || email.folder === 'SPAM') && !email.isRead;
-  const { showAvatars, timeFormat } = useUIStore();
+  const showAvatars = useUIStore((state) => state.showAvatars);
+  const timeFormat = useUIStore((state) => state.timeFormat);
   const snippet = typeof email.snippet === 'string' ? email.snippet.trim() : '';
 
   const accountInfo = email.account;
@@ -63,7 +64,7 @@ export function EmailRow({
 
   return (
     <div
-      onClick={() => onClick(email.id)}
+      onClick={() => onClick(email)}
       onContextMenu={(e) => onContextMenu?.(e, email)}
       className={clsx(
         'group cursor-pointer border-b flex items-center px-[var(--spacing-density-col)] py-[var(--spacing-density-row)] transition-colors duration-150',
@@ -177,7 +178,7 @@ export function EmailRow({
         type="button"
         onClick={(event) => {
           event.stopPropagation();
-          onToggleStar?.();
+          onToggleStar?.(email);
         }}
         className={clsx(
           'ml-2 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md transition-colors',
@@ -192,4 +193,4 @@ export function EmailRow({
       </button>
     </div>
   );
-}
+});

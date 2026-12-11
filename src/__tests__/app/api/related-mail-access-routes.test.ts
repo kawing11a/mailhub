@@ -116,7 +116,7 @@ describe('related mail route account access', () => {
 
     expect(response.status).toBe(404);
     expect(prisma.emailAccount.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: memberWhere })
+      expect.objectContaining({ where: { ...memberWhere, isDisabled: false } })
     );
     expect(prisma.email.findFirst).not.toHaveBeenCalled();
   });
@@ -133,7 +133,7 @@ describe('related mail route account access', () => {
 
     expect(response.status).toBe(404);
     expect(prisma.emailAccount.findFirst).toHaveBeenCalledWith({
-      where: memberWhere,
+      where: { ...memberWhere, isDisabled: false },
       select: { id: true },
     });
     expect(prisma.email.updateMany).not.toHaveBeenCalled();
@@ -152,6 +152,7 @@ describe('related mail route account access', () => {
     expect(prisma.emailAccount.findMany).toHaveBeenCalledWith({
       where: {
         organizationId: 'org-1',
+        isDisabled: false,
         OR: [
           { ownerUserId: 'member-1' },
           { memberAccess: { some: { userId: 'member-1' } } },
@@ -265,7 +266,7 @@ describe('related mail route account access', () => {
 
     expect(response.status).toBe(404);
     expect(prisma.emailAccount.findFirst).toHaveBeenCalledWith({
-      where: memberWhere,
+      where: { ...memberWhere, isDisabled: false },
       select: { id: true },
     });
     expect(getAccountStats).not.toHaveBeenCalled();

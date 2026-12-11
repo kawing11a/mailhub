@@ -24,7 +24,7 @@ export default function DashboardLayout({
 }) {
   // Initialize SSE connection globally for the dashboard
   useSSE();
-  const { setMobileSidebarOpen } = useUIStore();
+  const setMobileSidebarOpen = useUIStore((state) => state.setMobileSidebarOpen);
 
   return (
     <ThemeProvider>
@@ -70,14 +70,15 @@ export default function DashboardLayout({
 }
 
 function MobileSidebarOverlay() {
-  const { isMobileSidebarOpen, setMobileSidebarOpen } = useUIStore();
+  const isMobileSidebarOpen = useUIStore((state) => state.isMobileSidebarOpen);
+  const setMobileSidebarOpen = useUIStore((state) => state.setMobileSidebarOpen);
   
   if (!isMobileSidebarOpen) return null;
 
   return (
     <div className="md:hidden fixed inset-0 z-40 flex">
       <div 
-        className="fixed inset-0 bg-gray-900/50 backdrop-blur-sm" 
+        className="fixed inset-0 bg-gray-900/50"
         onClick={() => setMobileSidebarOpen(false)}
       />
       <div className="mail-surface mail-float relative w-64 max-w-sm h-full">

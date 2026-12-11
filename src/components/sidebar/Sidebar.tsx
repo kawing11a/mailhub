@@ -12,7 +12,7 @@ import clsx from 'clsx';
 import { InstallPWAButton } from '@/components/pwa/InstallPWAButton';
 
 export function Sidebar() {
-  const { setComposeModalOpen } = useAccountStore();
+  const setComposeModalOpen = useAccountStore((state) => state.setComposeModalOpen);
   const pathname = usePathname();
   const { data: authData } = useQuery({
     queryKey: ['auth-me'],

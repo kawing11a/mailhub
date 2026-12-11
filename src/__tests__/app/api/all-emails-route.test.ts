@@ -64,6 +64,7 @@ describe('GET /api/accounts/all/emails', () => {
         where: expect.objectContaining({
           account: {
             organizationId: 'org-456',
+            isDisabled: false,
             OR: [
               { ownerUserId: 'user-123' },
               { memberAccess: { some: { userId: 'user-123' } } },
@@ -130,6 +131,7 @@ describe('GET /api/accounts/all/emails', () => {
       where: {
         id: 'specific-acc-1',
         organizationId: 'org-456',
+        isDisabled: false,
         OR: [
           { ownerUserId: 'user-123' },
           { memberAccess: { some: { userId: 'user-123' } } },

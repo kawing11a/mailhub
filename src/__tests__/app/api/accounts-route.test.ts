@@ -77,6 +77,7 @@ describe('accounts routes', () => {
       expect.objectContaining({
         where: {
           organizationId: 'org-1',
+          isDisabled: false,
           OR: [
             { ownerUserId: 'member-1' },
             { memberAccess: { some: { userId: 'member-1' } } },
@@ -110,6 +111,30 @@ describe('accounts routes', () => {
       expect(account).not.toHaveProperty('ownerUserId');
       expect(account).not.toHaveProperty('owner');
     }
+  });
+
+  it('includes disabled accounts in settings while retaining member visibility', async () => {
+    mockFindMany.mockResolvedValueOnce([{
+      id: 'account-disabled',
+      isDisabled: true,
+      owner: { userId: 'member-1' },
+      favouritedBy: [],
+    }]);
+
+    const response = await getAccounts(
+      new Request('http://localhost/api/accounts?includeDisabled=true') as NextRequest
+    );
+
+    expect(await response.json()).toEqual([expect.objectContaining({ id: 'account-disabled', isDisabled: true })]);
+    expect(mockFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        organizationId: 'org-1',
+        OR: [
+          { ownerUserId: 'member-1' },
+          { memberAccess: { some: { userId: 'member-1' } } },
+        ],
+      },
+    }));
   });
 
   it('returns 404 for an inaccessible account using the same visibility predicate', async () => {

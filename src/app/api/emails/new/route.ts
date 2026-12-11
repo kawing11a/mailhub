@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { authenticate, apiResponse } from '@/lib/auth/middleware';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 
 export async function GET(req: NextRequest) {
   const auth = await authenticate(req);
@@ -9,7 +9,7 @@ export async function GET(req: NextRequest) {
 
   // 1. Fetch accessible accounts
   const accounts = await prisma.emailAccount.findMany({
-    where: accountAccessWhere(auth),
+    where: mailboxAccountWhere(auth),
     select: { id: true, initialSyncCompletedAt: true },
   });
 

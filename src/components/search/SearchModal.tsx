@@ -12,7 +12,8 @@ import type { EmailAccount } from '@prisma/client';
 
 export function SearchModal() {
   const router = useRouter();
-  const { isSearchOpen, setSearchOpen } = useUIStore();
+  const isSearchOpen = useUIStore((state) => state.isSearchOpen);
+  const setSearchOpen = useUIStore((state) => state.setSearchOpen);
   const { query, setQuery, results, isLoading } = useSearch('');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -93,7 +94,7 @@ export function SearchModal() {
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-gray-900/30 backdrop-blur-md transition-opacity duration-300"
+        className="fixed inset-0 bg-gray-900/40"
         onClick={() => setSearchOpen(false)}
       />
 

@@ -45,12 +45,13 @@ export const attachmentDownloadWorker = new Worker<AttachmentDownloadPayload>(
             providerMessageId: true,
             uid: true,
             folder: true,
+            account: { select: { isDisabled: true } },
           },
         },
       },
     });
 
-    if (!attachment) return;
+    if (!attachment || attachment.email.account?.isDisabled) return;
     if (await storedAttachmentFileExists(attachment.storagePath, attachment.sizeBytes)) return;
 
     const sourceKey = createHash('sha256')

@@ -84,6 +84,16 @@ describe('Gmail polling concurrency', () => {
     (getValidAccessToken as jest.Mock).mockResolvedValue('access-token');
   });
 
+  it('stops before requesting Gmail for a manually disabled account', async () => {
+    const manager = new GmailSyncManager();
+    (prisma.emailAccount.findUnique as jest.Mock).mockResolvedValueOnce({ ...activeAccount, isDisabled: true });
+
+    await expect(Reflect.get(manager, 'pollNewEmails').call(manager, activeAccount.id))
+      .resolves.toEqual({ processed: 0, failed: 0 });
+    expect(getValidAccessToken).not.toHaveBeenCalled();
+    expect(fetchMessagesList).not.toHaveBeenCalled();
+  });
+
   it('does not start a second provider fetch while the account poll is still running', async () => {
     const manager = new GmailSyncManager();
     let resolveFirstFetch: ((value: { messages: []; resultSizeEstimate: number }) => void) | undefined;

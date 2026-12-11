@@ -65,7 +65,7 @@ function findEligibleAttachments(lastSeenId: string | undefined, hasStoragePath 
     where: {
       ...(lastSeenId !== undefined && { id: { gt: lastSeenId } }),
       storagePath: hasStoragePath ? { not: null } : null,
-      email: { folder: { notIn: ['SENT', 'DRAFTS'] } },
+      email: { folder: { notIn: ['SENT', 'DRAFTS'] }, account: { isDisabled: false } },
       OR: [
         {
           imapPart: { not: '' },

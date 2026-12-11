@@ -9,6 +9,7 @@ import { EditAccountModal, type EditableAccount } from '@/components/settings/Ed
 import { ManageAccountAccessModal } from '@/components/settings/ManageAccountAccessModal';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAccountStore } from '@/stores/accountStore';
+import { refreshMailboxAccountViews } from '@/lib/email/account-view-cache';
 import toast from 'react-hot-toast';
 import type { EmailAccount } from '@prisma/client';
 
@@ -57,9 +58,9 @@ function EmailAccountsContent() {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const { data, isLoading: isLoadingAccounts } = useQuery({
-    queryKey: ['accounts'],
+    queryKey: ['accounts', 'settings'],
     queryFn: async () => {
-      const res = await fetch('/api/accounts');
+      const res = await fetch('/api/accounts?includeDisabled=true');
       if (!res.ok) throw new Error('Failed to fetch accounts');
       return res.json();
     },
@@ -84,6 +85,32 @@ function EmailAccountsContent() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
+    },
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: async ({ id, isDisabled }: { id: string; isDisabled: boolean }): Promise<
+      Pick<EmailAccount, 'id' | 'isDisabled' | 'isActive'>
+    > => {
+      const res = await fetch(`/api/accounts/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isDisabled }),
+      });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || 'Could not change account status.');
+      return result;
+    },
+    onSuccess: (result) => {
+      queryClient.setQueryData<AccountWithPermissions[]>(['accounts', 'settings'], (current) =>
+        current?.map((account) => account.id === result.id ? { ...account, ...result } : account)
+      );
+      void refreshMailboxAccountViews(queryClient, result.id, result.isDisabled);
+      toast.success(result.isDisabled ? 'Email account disabled.' : 'Email account enabled. Sync queued.');
+    },
+    onError: (error) => {
+      void queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      toast.error(error.message);
     },
   });
 
@@ -177,8 +204,8 @@ function EmailAccountsContent() {
             {providerAccounts.map((account) => (
               <div 
                 key={account.id} 
-                className="bg-white border border-gray-200 rounded-xl shadow-sm p-4 flex flex-col transition-all duration-200 hover:border-accent-300 hover:shadow-md cursor-pointer group"
-                onClick={() => handleAccountClick(account.id)}
+                className={`bg-white border border-gray-200 rounded-xl shadow-sm p-4 flex flex-col ${account.isDisabled ? '' : 'transition-all duration-200 hover:border-accent-300 hover:shadow-md cursor-pointer group'}`}
+                onClick={account.isDisabled ? undefined : () => handleAccountClick(account.id)}
               >
                 <div className="flex justify-between items-start mb-4">
                   <div className="flex items-center space-x-3 overflow-hidden">
@@ -243,8 +270,8 @@ function EmailAccountsContent() {
                 
                 <div className="mt-auto pt-4 border-t border-gray-100 flex items-center justify-between">
                   <div className="flex items-center space-x-2">
-                    <span className={`px-2.5 py-0.5 inline-flex text-[10px] uppercase leading-5 font-bold rounded-full ${account.isActive ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                      {account.isActive ? 'Active' : 'Inactive'}
+                    <span className={`px-2.5 py-0.5 inline-flex text-[10px] uppercase leading-5 font-bold rounded-full ${account.isDisabled ? 'bg-gray-100 text-gray-600' : account.isActive ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                      {account.isDisabled ? 'Disabled' : account.isActive ? 'Active' : 'Inactive'}
                     </span>
                     {authData?.role === 'admin' && account.canManageAccess && !account.isActive && (
                       <button
@@ -271,17 +298,33 @@ function EmailAccountsContent() {
                       <span>{account.lastSyncedAt ? format(new Date(account.lastSyncedAt), 'MMM d, HH:mm') : 'Never'}</span>
                     </div>
 
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleAccountClick(account.id);
-                      }}
-                      className="text-xs font-medium text-accent-600 hover:text-accent-700 bg-accent-50 hover:bg-accent-100 border border-accent-200 px-2 py-1 rounded-md transition-colors inline-flex items-center space-x-1"
-                      title="View Inbox"
-                    >
-                      <Mail className="w-3 h-3" />
-                      <span>Inbox</span>
-                    </button>
+                    {account.canManageAccess && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          statusMutation.mutate({ id: account.id, isDisabled: !account.isDisabled });
+                        }}
+                        disabled={statusMutation.isPending}
+                        className="rounded-md border border-gray-200 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                      >
+                        {account.isDisabled ? 'Enable' : 'Disable'}
+                      </button>
+                    )}
+                    {!account.isDisabled && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handleAccountClick(account.id);
+                        }}
+                        className="text-xs font-medium text-accent-600 hover:text-accent-700 bg-accent-50 hover:bg-accent-100 border border-accent-200 px-2 py-1 rounded-md transition-colors inline-flex items-center space-x-1"
+                        title="View Inbox"
+                      >
+                        <Mail className="w-3 h-3" />
+                        <span>Inbox</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

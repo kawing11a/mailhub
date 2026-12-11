@@ -27,6 +27,7 @@
     "@prisma/client": "^7.8.0",
     "@tailwindcss/typography": "^0.5.20",
     "@tanstack/react-query": "^5.101.0",
+    "@tanstack/react-virtual": "^3.14.34",
     "@tiptap/core": "^3.31.2",
     "@tiptap/extension-image": "^3.31.2",
     "@tiptap/extension-link": "^3.31.2",

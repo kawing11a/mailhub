@@ -79,6 +79,14 @@ export class GmailSyncManager {
   private readonly pollingCutoffs = new Map<string, Map<GmailPollFolder, number>>();
   private readonly pendingFolderIndexes = new Set<string>();
 
+  private async isCurrentSync(account: EmailAccount): Promise<boolean> {
+    const current = await prisma.emailAccount.findUnique({
+      where: { id: account.id, isDisabled: false, isActive: true, syncGeneration: account.syncGeneration },
+      select: { id: true },
+    });
+    return Boolean(current);
+  }
+
   private async persistMessages(
     account: EmailAccount,
     accessToken: string,
@@ -127,6 +135,7 @@ export class GmailSyncManager {
    * Initializes polling for a Gmail account
    */
   async initializeAccount(account: EmailAccount): Promise<void> {
+    if (account.isDisabled) return;
     if (this.pollingIntervals.has(account.id)) {
       console.log(`Gmail polling already running for account ${account.id}`);
       return;
@@ -148,7 +157,7 @@ export class GmailSyncManager {
    */
   async syncHistoricalEmails(accountId: string): Promise<SyncResult> {
     const account = await prisma.emailAccount.findUnique({ where: { id: accountId } });
-    if (!account) return { processed: 0, failed: 0 };
+    if (!account || account.isDisabled || account.isActive === false) return { processed: 0, failed: 0 };
 
     console.log(`Starting historical sync for Gmail account ${accountId}`);
     const syncResult: SyncResult = { processed: 0, failed: 0 };
@@ -163,9 +172,12 @@ export class GmailSyncManager {
         { labelId: 'SPAM', folder: 'SPAM' },
       ];
 
+      let fetchedPage = false;
       for (const { labelId, folder } of folders) {
         let pageToken: string | undefined = undefined;
         do {
+          if (fetchedPage && !(await this.isCurrentSync(account))) return syncResult;
+          fetchedPage = true;
           const result = await fetchMessagesList(accessToken, {
             labelIds: [labelId],
             maxResults: 50,
@@ -209,7 +221,7 @@ export class GmailSyncManager {
 
     try {
       const account = await prisma.emailAccount.findUnique({ where: { id: accountId } });
-      if (!account || !account.isActive) {
+      if (!account || !account.isActive || account.isDisabled) {
         this.destroyAccount(accountId);
         return { processed: 0, failed: 0 };
       }
@@ -225,12 +237,15 @@ export class GmailSyncManager {
       const cutoffs = this.pollingCutoffs.get(accountId) ?? new Map<GmailPollFolder, number>();
       this.pollingCutoffs.set(accountId, cutoffs);
 
+      let fetchedPage = false;
       for (const folder of gmailPollFolders) {
         const cutoff = cutoffs.get(folder) ?? await getGmailPollCutoff(account, folder, pollStartedAt);
         cutoffs.set(folder, cutoff);
         const q = 'after:' + cutoff;
         let pageToken: string | undefined;
         do {
+          if (fetchedPage && !(await this.isCurrentSync(account))) return syncResult;
+          fetchedPage = true;
           const result = await fetchMessagesList(accessToken, {
             labelIds: [folder],
             maxResults: 50,
@@ -419,12 +434,12 @@ export class GmailSyncManager {
     const email = await prisma.email.findUnique({
       where: { id: emailId },
       include: {
-        account: { select: { id: true, isActive: true, provider: true, organizationId: true, workerPartition: true } },
+        account: { select: { id: true, isActive: true, isDisabled: true, provider: true, organizationId: true, workerPartition: true } },
         attachments: { orderBy: [{ ordinal: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }] },
       },
     });
 
-    if (!email?.providerMessageId || !email.account.isActive || email.account.provider !== 'gmail') return;
+    if (!email?.providerMessageId || !email.account.isActive || email.account.isDisabled || email.account.provider !== 'gmail') return;
     if ((email.account.workerPartition || 'default') !== workerPartition) {
       if (email.gmailBodySync) {
         await enqueueGmailBodySync({ emailId, workerPartition: email.account.workerPartition });

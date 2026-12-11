@@ -20,14 +20,14 @@ export function useSearch(initialQuery = '', accountId?: string, folder?: string
   type SearchHit = EmailRowData & EmailTimestamps & { bodyText?: string | null };
   const { data, isLoading, error } = useQuery<{ hits: SearchHit[]; estimatedTotalHits: number }>({
     queryKey: ['search', debouncedQuery, accountId, folder],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!debouncedQuery) return { hits: [], estimatedTotalHits: 0 };
       
       const params = new URLSearchParams({ q: debouncedQuery });
       if (accountId && accountId !== 'all') params.append('accountId', accountId);
       if (folder && folder !== 'all') params.append('folder', folder);
       
-      const res = await fetch(`/api/emails/search?${params.toString()}`);
+      const res = await fetch(`/api/emails/search?${params.toString()}`, { signal });
       if (!res.ok) throw new Error('Search failed');
       return res.json();
     },
@@ -64,6 +64,7 @@ export function useSearch(initialQuery = '', accountId?: string, folder?: string
     setQuery,
     results,
     isLoading,
+    isDebouncing: query !== debouncedQuery,
     error,
   };
 }

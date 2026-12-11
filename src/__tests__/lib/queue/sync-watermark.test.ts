@@ -22,7 +22,7 @@ jest.mock('@/lib/db/prisma', () => ({
   prisma: {
     emailAccount: {
       findUnique: jest.fn(),
-      update: jest.fn(),
+      updateMany: jest.fn(),
     },
   },
 }));
@@ -51,7 +51,7 @@ import { redis } from '@/lib/redis';
 import '@/lib/queue/workers/sync';
 
 const syncProcessor = (Worker as unknown as jest.Mock).mock.calls[0][1] as (
-  job: { name: string; data: { accountId: string; folder: string } }
+  job: { name: string; data: { accountId: string; folder: string; syncGeneration?: number } }
 ) => Promise<void>;
 
 const gmailAccount = {
@@ -60,13 +60,14 @@ const gmailAccount = {
   provider: 'gmail',
   workerPartition: 'default',
   initialSyncCompletedAt: null,
+  syncGeneration: 0,
 };
 
 describe('initial sync watermark handling', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (prisma.emailAccount.findUnique as jest.Mock).mockResolvedValue(gmailAccount);
-    (prisma.emailAccount.update as jest.Mock).mockResolvedValue(gmailAccount);
+    (prisma.emailAccount.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
     (gmailSyncManager.initializeAccount as jest.Mock).mockResolvedValue(undefined);
   });
 
@@ -83,7 +84,7 @@ describe('initial sync watermark handling', () => {
       })
     ).rejects.toThrow('account-1');
 
-    expect(prisma.emailAccount.update).not.toHaveBeenCalled();
+    expect(prisma.emailAccount.updateMany).not.toHaveBeenCalled();
     expect(redis.publish).not.toHaveBeenCalled();
     expect(gmailSyncManager.initializeAccount).toHaveBeenCalledWith(gmailAccount);
   });
@@ -125,8 +126,8 @@ describe('initial sync watermark handling', () => {
       data: { accountId: 'account-1', folder: 'ALL' },
     });
 
-    expect(prisma.emailAccount.update).toHaveBeenCalledWith({
-      where: { id: 'account-1' },
+    expect(prisma.emailAccount.updateMany).toHaveBeenCalledWith({
+      where: { id: 'account-1', isDisabled: false, syncGeneration: 0 },
       data: {
         initialSyncCompletedAt: expect.any(Date),
       },
@@ -139,11 +140,11 @@ describe('initial sync watermark handling', () => {
       provider: 'imap',
       initialSyncCompletedAt: null,
     };
-    let resolveUpdate: (() => void) | undefined;
+    let resolveUpdate: ((result: { count: number }) => void) | undefined;
     const updateStarted = new Promise<void>((resolve) => {
-      (prisma.emailAccount.update as jest.Mock).mockImplementation(
+      (prisma.emailAccount.updateMany as jest.Mock).mockImplementation(
         () =>
-          new Promise<void>((updateResolve) => {
+          new Promise<{ count: number }>((updateResolve) => {
             resolveUpdate = updateResolve;
             resolve();
           })
@@ -166,9 +167,24 @@ describe('initial sync watermark handling', () => {
 
     expect(imapManager.enableReconciliation).not.toHaveBeenCalled();
 
-    resolveUpdate?.();
+    resolveUpdate?.({ count: 1 });
     await job;
 
     expect(imapManager.enableReconciliation).toHaveBeenCalledWith('account-1');
+  });
+
+  it.each([
+    [{ ...gmailAccount, isDisabled: true, syncGeneration: 1 }, 1],
+    [{ ...gmailAccount, isDisabled: false, syncGeneration: 2 }, 1],
+  ])('skips provider calls for disabled accounts and stale queued jobs', async (account, generation) => {
+    (prisma.emailAccount.findUnique as jest.Mock).mockResolvedValueOnce(account);
+    await syncProcessor({
+      name: 'initial-sync',
+      data: { accountId: account.id, folder: 'ALL', syncGeneration: generation },
+    });
+
+    expect(gmailSyncManager.initializeAccount).not.toHaveBeenCalled();
+    expect(gmailSyncManager.syncHistoricalEmails).not.toHaveBeenCalled();
+    expect(redis.publish).not.toHaveBeenCalled();
   });
 });

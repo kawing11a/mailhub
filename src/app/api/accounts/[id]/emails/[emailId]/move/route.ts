@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { authenticate, apiError, apiResponse } from '@/lib/auth/middleware';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 import { logActivity } from '@/lib/activity/log';
 import { moveEmailSchema } from '@/lib/validation';
 import { moveEmailOnServer } from '@/lib/email/server-sync';
@@ -23,13 +23,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const where: Record<string, unknown> = { id: emailId };
   if (accountId !== 'all' && accountId !== 'new-emails') {
     const accountAccess = await prisma.emailAccount.findFirst({
-      where: accountAccessWhere(auth, accountId),
+      where: mailboxAccountWhere(auth, accountId),
       select: { id: true },
     });
     if (!accountAccess) return apiError('Account not found', 404);
     where.accountId = accountId;
   } else {
-    where.account = accountAccessWhere(auth);
+    where.account = mailboxAccountWhere(auth);
   }
 
   const email = await prisma.email.findFirst({ where });

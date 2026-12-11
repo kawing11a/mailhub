@@ -97,10 +97,12 @@ describe('IMAP reconnect and reconciliation lifecycle', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
   });
 
   afterEach(() => {
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   it('reconnects after an IMAP error event', async () => {
@@ -117,6 +119,26 @@ describe('IMAP reconnect and reconciliation lifecycle', () => {
     expect(prisma.emailAccount.findUnique).toHaveBeenCalledWith({
       where: { id: 'account-1' },
     });
+  });
+
+  it('spreads reconnects when two accounts lose their connections at the same time', async () => {
+    jest.mocked(Math.random).mockReturnValueOnce(0).mockReturnValueOnce(0.5);
+    jest.mocked(prisma.emailAccount.findUnique).mockResolvedValue(null);
+    const manager = new IMAPConnectionManager();
+    const firstClient = createClient();
+    const secondClient = createClient();
+    await getTestAccess(manager).registerConnection(account, firstClient, 0);
+    await getTestAccess(manager).registerConnection({ ...account, id: 'account-2' }, secondClient, 0);
+
+    await firstClient.emit('close');
+    await secondClient.emit('close');
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(prisma.emailAccount.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.emailAccount.findUnique).toHaveBeenCalledWith({ where: { id: 'account-1' } });
+
+    await jest.advanceTimersByTimeAsync(500);
+    expect(prisma.emailAccount.findUnique).toHaveBeenCalledTimes(2);
+    expect(prisma.emailAccount.findUnique).toHaveBeenLastCalledWith({ where: { id: 'account-2' } });
   });
 
   it('replaces an auth-failed disconnected entry when reauthorization initializes the account again', async () => {

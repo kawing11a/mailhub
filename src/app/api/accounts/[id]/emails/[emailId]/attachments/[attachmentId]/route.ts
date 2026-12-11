@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { authenticate, apiError } from '@/lib/auth/middleware';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 import {
   AttachmentNotFoundError,
   AttachmentProviderError,
@@ -27,13 +27,13 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
   // Check account access
   if (accountId !== 'all' && accountId !== 'new-emails') {
     const account = await prisma.emailAccount.findFirst({
-      where: accountAccessWhere(auth, accountId),
+      where: mailboxAccountWhere(auth, accountId),
       select: { id: true },
     });
     if (!account) return apiError('Account not found', 404);
     where.accountId = accountId;
   } else {
-    where.account = accountAccessWhere(auth);
+    where.account = mailboxAccountWhere(auth);
   }
 
   // Ensure email exists and user has access

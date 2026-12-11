@@ -6,6 +6,7 @@ import { buildReplyAllRecipients } from '@/lib/email/addresses';
 import { extractCleanEmailText } from '@/lib/email/clean-text';
 import { executeBulkEmailAction, type BulkEmailAction } from '@/lib/email/bulk-actions';
 import { sortEmailsWithStarredFirst } from '@/lib/email/list-sorting';
+import { flattenEmailPages } from '@/lib/email/list-pages';
 import { useAccountStore } from '@/stores/accountStore';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { Forward, Inbox, Loader2, Mail, MailOpen, Reply, ReplyAll, RotateCcw, Search, ShieldAlert, Star, StarOff, Trash2, X } from 'lucide-react';
@@ -14,7 +15,10 @@ import { useSearchParams, usePathname } from 'next/navigation';
 import toast from 'react-hot-toast';
 import clsx from 'clsx';
 import { EmailRow } from './EmailRow';
+import { EmailListLoadMore } from './EmailListLoadMore';
+import { EmailListSkeleton } from './EmailSkeletons';
 import { EmailToolbox } from './EmailToolbox';
+import { VirtualEmailRows } from './VirtualEmailRows';
 import type { EmailRowData } from './EmailRow';
 import type { SidebarAccount } from '@/hooks/useFavouriteMutations';
 import type { UpdateEmailInput } from '@/lib/validation';
@@ -45,7 +49,10 @@ interface EmailListProps {
 
 export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
   const queryClient = useQueryClient();
-  const { selectedAccountId, selectedFolder, setComposeDraft, setComposeModalOpen } = useAccountStore();
+  const selectedAccountId = useAccountStore((state) => state.selectedAccountId);
+  const selectedFolder = useAccountStore((state) => state.selectedFolder);
+  const setComposeDraft = useAccountStore((state) => state.setComposeDraft);
+  const setComposeModalOpen = useAccountStore((state) => state.setComposeModalOpen);
   const searchParams = useSearchParams();
   const pathname = usePathname();
 
@@ -54,8 +61,33 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
   const urlAccountScope = searchParams.get('accountScope') as 'all' | 'favourite-accounts' | null;
   const urlStarred = searchParams.get('starred');
 
-  const { query: searchQuery, setQuery: setSearchQuery, results: searchResults, isLoading: isSearchLoading } = useSearch(urlQ, selectedAccountId || undefined, selectedFolder);
+  const [readStatus, setReadStatusState] = useState<'all' | 'unread'>(() => {
+    if (urlReadStatus === 'all' || urlReadStatus === 'unread') return urlReadStatus;
+    const activeAccount = searchParams.get('accountId') || selectedAccountId;
+    const isAllAccount = activeAccount === 'all' || activeAccount === 'new-emails' || (!searchParams.get('accountId') && pathname === '/all-emails');
+    return isAllAccount ? 'unread' : 'all';
+  });
+
+  const [accountScope, setAccountScopeState] = useState<'all' | 'favourite-accounts'>(() => {
+    if (urlAccountScope === 'all' || urlAccountScope === 'favourite-accounts') return urlAccountScope;
+    return 'all';
+  });
+
+  const [isFavouriteEmailsOnly, setIsFavouriteEmailsOnlyState] = useState<boolean>(() => {
+    if (urlStarred !== null) return urlStarred === 'true';
+    return false;
+  });
+
+  const {
+    query: searchQuery,
+    setQuery: setSearchQuery,
+    results: searchResults,
+    isLoading: isSearchLoading,
+    isDebouncing: isSearchDebouncing,
+    error: searchError,
+  } = useSearch(urlQ, selectedAccountId || undefined, selectedFolder);
   const isSearching = searchQuery.length > 0;
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   // Final on-screen position after clamping the menu to the viewport. Null until
@@ -108,7 +140,7 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
     });
   }, []);
 
-  const handleContextMenu = (e: React.MouseEvent, email: EmailListItem) => {
+  const handleContextMenu = useCallback((e: React.MouseEvent, email: EmailListItem) => {
     e.preventDefault();
     // Reset so the menu is re-measured and re-clamped for this new position.
     setMenuPos(null);
@@ -117,7 +149,7 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
       y: e.clientY,
       email,
     });
-  };
+  }, []);
 
   // Once the menu is rendered, measure it and clamp so it never runs off-screen
   // (e.g. right-clicking near the bottom). useLayoutEffect corrects the position
@@ -131,7 +163,7 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
     setMenuPos({ top, left });
   }, [contextMenu]);
 
-  const updateEmailMutation = useMutation({
+  const { mutate: updateEmail } = useMutation({
     mutationFn: async ({ emailId, accountId, data }: { emailId: string; accountId: string; data: UpdateEmailInput }) => {
       const res = await fetch(`/api/accounts/${accountId}/emails/${emailId}`, {
         method: 'PUT',
@@ -166,16 +198,16 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
     setBulkAction(null);
   };
 
-  const handleToggleStar = (email: EmailListItem) => {
+  const handleToggleStar = useCallback((email: EmailRowData) => {
     const accountId = email.accountId || selectedAccountId;
     if (!accountId || accountId === 'all' || accountId === 'new-emails') return;
 
-    updateEmailMutation.mutate({
+    updateEmail({
       emailId: email.id,
       accountId,
       data: { isStarred: !email.isStarred },
     });
-  };
+  }, [selectedAccountId, updateEmail]);
 
   const deleteEmailMutation = useMutation({
     mutationFn: async ({ emailId, accountId }: { emailId: string; accountId: string }) => {
@@ -284,13 +316,13 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
 
     switch (action) {
       case 'read':
-        updateEmailMutation.mutate({ emailId: email.id, accountId, data: { isRead: true } });
+        updateEmail({ emailId: email.id, accountId, data: { isRead: true } });
         break;
       case 'unread':
-        updateEmailMutation.mutate({ emailId: email.id, accountId, data: { isRead: false } });
+        updateEmail({ emailId: email.id, accountId, data: { isRead: false } });
         break;
       case 'star':
-        updateEmailMutation.mutate({ emailId: email.id, accountId, data: { isStarred: !email.isStarred } });
+        updateEmail({ emailId: email.id, accountId, data: { isStarred: !email.isStarred } });
         break;
       case 'delete':
         // Deleting from trash is permanent and propagates to the mail server.
@@ -366,7 +398,7 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
     }
   };
 
-  const handleEmailClick = async (email: EmailListItem) => {
+  const handleEmailClick = useCallback(async (email: EmailListItem) => {
     if (email.isDraft) {
       let draft = email;
       try {
@@ -409,7 +441,7 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
         }
       );
 
-      if (searchQuery) {
+      if (isSearching) {
         queryClient.setQueriesData<SearchCacheData>(
           { queryKey: ['search'] },
           (oldData) => {
@@ -476,24 +508,18 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
     }
 
     onSelectEmail(email.id);
-  };
-
-  const [readStatus, setReadStatusState] = useState<'all' | 'unread'>(() => {
-    if (urlReadStatus === 'all' || urlReadStatus === 'unread') return urlReadStatus;
-    const activeAccount = searchParams.get('accountId') || selectedAccountId;
-    const isAllAccount = activeAccount === 'all' || activeAccount === 'new-emails' || (!searchParams.get('accountId') && pathname === '/all-emails');
-    return isAllAccount ? 'unread' : 'all';
-  });
-
-  const [accountScope, setAccountScopeState] = useState<'all' | 'favourite-accounts'>(() => {
-    if (urlAccountScope === 'all' || urlAccountScope === 'favourite-accounts') return urlAccountScope;
-    return 'all';
-  });
-
-  const [isFavouriteEmailsOnly, setIsFavouriteEmailsOnlyState] = useState<boolean>(() => {
-    if (urlStarred !== null) return urlStarred === 'true';
-    return false;
-  });
+  }, [
+    accountScope,
+    isFavouriteEmailsOnly,
+    isSearching,
+    onSelectEmail,
+    queryClient,
+    readStatus,
+    selectedAccountId,
+    selectedFolder,
+    setComposeDraft,
+    setComposeModalOpen,
+  ]);
 
   // Stores email objects seen this session in unread mode.
   // Using a Map (id → email) so emails stay visible in the list even after
@@ -566,6 +592,10 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
   const effectiveReadStatus = isUnifiedInbox ? readStatus : 'all';
   const effectiveFavouriteEmailsOnly = isUnifiedInbox ? isFavouriteEmailsOnly : false;
 
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [selectedAccountId, selectedFolder, effectiveAccountScope, effectiveReadStatus, effectiveFavouriteEmailsOnly, searchQuery]);
+
   /* eslint-disable react-hooks/set-state-in-effect -- preserve existing UI state synchronization behavior */
   useEffect(() => {
     const activeAccount = searchParams.get('accountId') || selectedAccountId;
@@ -602,7 +632,7 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
     queryKey: ['accounts'],
     queryFn: async () => {
       const res = await fetch('/api/accounts');
-      if (!res.ok) return [];
+      if (!res.ok) throw new Error('Failed to fetch accounts');
       return res.json();
     },
   });
@@ -614,12 +644,16 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
   const {
     data,
     isLoading,
+    isLoadingError,
+    isFetching,
     fetchNextPage,
     hasNextPage,
-    isFetchingNextPage
+    isFetchingNextPage,
+    isFetchNextPageError,
+    refetch,
   } = useInfiniteQuery<EmailListPage>({
     queryKey: ['emails', selectedAccountId, selectedFolder, effectiveReadStatus, effectiveAccountScope, effectiveFavouriteEmailsOnly],
-    queryFn: async ({ pageParam = 1 }) => {
+    queryFn: async ({ pageParam = 1, signal }) => {
       let url = `/api/accounts/${selectedAccountId}/emails?folder=${selectedFolder}&page=${pageParam}&limit=20`;
 
       if (selectedAccountId === 'new-emails') {
@@ -630,7 +664,7 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
       if (effectiveAccountScope !== 'all') url += `&accountScope=${effectiveAccountScope}`;
       if (effectiveFavouriteEmailsOnly) url += `&favouriteEmailsOnly=true`;
 
-      const res = await fetch(url);
+      const res = await fetch(url, { signal });
       if (!res.ok) throw new Error('Failed to fetch emails');
       return res.json();
     },
@@ -648,20 +682,8 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
     enabled: searchQuery.length === 0 && !!selectedAccountId, // Only fetch normal list if not searching and account is selected
   });
 
-  const observer = useRef<IntersectionObserver | null>(null);
-  const lastElementRef = useCallback((node: HTMLDivElement | null) => {
-    if (isFetchingNextPage) return;
-    if (observer.current) observer.current.disconnect();
-    observer.current = new IntersectionObserver(entries => {
-      if (entries[0].isIntersecting && hasNextPage) {
-        fetchNextPage();
-      }
-    });
-    if (node) observer.current.observe(node);
-  }, [isFetchingNextPage, hasNextPage, fetchNextPage]);
-
   // Flatten the pages for the main list
-  const flatEmails = useMemo(() => data?.pages.flatMap(page => page.emails) || [], [data?.pages]);
+  const flatEmails = useMemo(() => flattenEmailPages(data?.pages), [data?.pages]);
 
   // Merge incoming emails into the retention map whenever the server list updates.
   // - New emails are added to the map (only if they are unread at seed time).
@@ -693,13 +715,22 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
   }, [effectiveReadStatus, flatEmails])
   /* eslint-enable react-hooks/set-state-in-effect */;
 
-  const displayableFlatEmails =
-    effectiveReadStatus === 'unread' && retainedEmailsMap
+  const displayableFlatEmails = useMemo(
+    () => effectiveReadStatus === 'unread' && retainedEmailsMap
       ? sortEmailsWithStarredFirst(Array.from(retainedEmailsMap.values()))
-      : flatEmails;
+      : flatEmails,
+    [effectiveReadStatus, flatEmails, retainedEmailsMap],
+  );
 
-  const emailsToDisplay = searchQuery ? searchResults : displayableFlatEmails;
-  const loading = isLoading || isSearchLoading;
+  const emailsToDisplay = useMemo(() => {
+    const emails = isSearching ? searchResults : displayableFlatEmails;
+    if (!accounts) return emails;
+    const visibleAccountIds = new Set(accounts.map(({ id }) => id));
+    return emails.filter((email) => visibleAccountIds.has(email.accountId));
+  }, [accounts, displayableFlatEmails, isSearching, searchResults]);
+  const loading = isSearching
+    ? isSearchLoading || (isSearchDebouncing && searchResults.length === 0)
+    : isLoading;
 
   // Total, not just the loaded pages, so the confirmation states the real count
   const trashCount = data?.pages?.[0]?.pagination?.total ?? flatEmails.length;
@@ -988,42 +1019,52 @@ export function EmailList({ onSelectEmail, selectedEmailId }: EmailListProps) {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
         {loading ? (
-          <div className="flex items-center justify-center p-8">
-            <Loader2 className="w-6 h-6 animate-spin text-gray-400" />
+          <EmailListSkeleton />
+        ) : !isSearching && isLoadingError ? (
+          <div className="p-8 text-center text-sm text-gray-600">
+            <p>Could not load emails.</p>
+            <button type="button" onClick={() => void refetch()} className="mt-2 font-medium text-accent-700 hover:underline">
+              Retry
+            </button>
           </div>
-        ) : emailsToDisplay?.length === 0 ? (
+        ) : isSearching && searchError && searchResults.length === 0 ? (
+          <div className="p-8 text-center text-sm text-gray-600">
+            Search failed. Try again in a moment.
+          </div>
+        ) : emailsToDisplay.length === 0 && (isSearching || !hasNextPage) ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-500 p-8 text-center">
             <InboxEmptyState />
           </div>
         ) : (
           <>
-            <div className="divide-y divide-gray-100">
-              {emailsToDisplay?.map((email) => (
+            <VirtualEmailRows
+              emails={emailsToDisplay}
+              scrollRef={scrollRef}
+              renderEmail={(email) => (
                 <EmailRow
-                  key={email.id}
                   email={email}
-                  onClick={() => handleEmailClick(email)}
+                  onClick={handleEmailClick}
                   onContextMenu={handleContextMenu}
                   isSelected={selectedEmailId === email.id}
                   selectable={!isSearching}
                   isChecked={selectedIds.has(email.id)}
                   selectionActive={selectedEmails.length > 0}
                   onToggleSelect={toggleSelect}
-                  onToggleStar={() => handleToggleStar(email)}
+                  onToggleStar={handleToggleStar}
                   showAccountBadge={selectedAccountId === 'all' || selectedAccountId === 'new-emails'}
                 />
-              ))}
-            </div>
-            {/* Observer Target */}
-            {!searchQuery && hasNextPage && (
-              <div ref={lastElementRef} className="h-4 w-full" />
-            )}
-            {isFetchingNextPage && (
-              <div className="flex justify-center p-4">
-                <Loader2 className="w-5 h-5 animate-spin text-gray-400" />
-              </div>
+              )}
+            />
+            {!isSearching && hasNextPage && (
+              <EmailListLoadMore
+                scrollRef={scrollRef}
+                isFetching={isFetching}
+                isFetchingNextPage={isFetchingNextPage}
+                hasError={isFetchNextPageError}
+                fetchNextPage={fetchNextPage}
+              />
             )}
           </>
         )}

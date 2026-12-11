@@ -84,6 +84,8 @@ const partitionSyncQueues = new Map<string, Queue>();
 export interface SyncAccountTarget {
   id: string;
   workerPartition: string | null;
+  isDisabled?: boolean;
+  syncGeneration?: number;
 }
 
 export function getSyncQueue(workerPartition: string | null | undefined): Queue {
@@ -96,16 +98,23 @@ export function getSyncQueue(workerPartition: string | null | undefined): Queue 
   return queue;
 }
 
-export async function enqueueInitialSync(account: SyncAccountTarget): Promise<void> {
+export async function enqueueInitialSync(
+  account: SyncAccountTarget,
+  options?: { lifo: boolean }
+): Promise<void> {
+  if (account.isDisabled) return;
+  const jobId = getInitialSyncJobId(account.id);
   await getSyncQueue(account.workerPartition).add(
     'initial-sync',
     {
       accountId: account.id,
       folder: 'ALL',
       workerPartition: account.workerPartition || 'default',
+      ...(account.syncGeneration ? { syncGeneration: account.syncGeneration } : {}),
     },
     {
-      jobId: getInitialSyncJobId(account.id),
+      jobId: account.syncGeneration ? `${jobId}-${account.syncGeneration}` : jobId,
+      ...options,
       removeOnComplete: true,
       removeOnFail: true,
     }

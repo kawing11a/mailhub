@@ -67,6 +67,8 @@ model EmailAccount {
   color           String?   @db.VarChar(7)
   avatarInitials  String?   @map("avatar_initials") @db.VarChar(3)
   isActive               Boolean   @default(true) @map("is_active")
+  isDisabled             Boolean   @default(false) @map("is_disabled")
+  syncGeneration         Int       @default(0) @map("sync_generation")
   lastSyncedAt           DateTime? @map("last_synced_at") @db.Timestamptz
   initialSyncCompletedAt DateTime? @map("initial_sync_completed_at") @db.Timestamptz
   workerPartition        String?   @map("worker_partition") @db.VarChar(50)

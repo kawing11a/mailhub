@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { ImapFlow } from 'imapflow';
 import { decrypt } from '@/lib/crypto';
 import { getValidAccessToken, syncDraftRaw } from '@/lib/gmail/api';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 import { resolveSafeOutboundHost } from '@/lib/network/outbound-host';
 
 import * as fs from 'fs/promises';
@@ -26,7 +26,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   // Verify account access
   const account = await prisma.emailAccount.findFirst({
-    where: accountAccessWhere(auth, accountId),
+    where: mailboxAccountWhere(auth, accountId),
   });
 
   if (!account) return apiError('Account not found', 404);

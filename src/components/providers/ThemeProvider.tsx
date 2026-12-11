@@ -4,7 +4,8 @@ import { useEffect } from 'react';
 import { useUIStore } from '@/stores/uiStore';
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const { theme, density } = useUIStore();
+  const theme = useUIStore((state) => state.theme);
+  const density = useUIStore((state) => state.density);
   useEffect(() => {
     // Remove any existing theme and density classes
     const classes = document.body.className.split(' ');

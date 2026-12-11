@@ -62,6 +62,7 @@ describe('PUT /api/accounts/all/emails/:emailId', () => {
         id: 'email-1',
         account: {
           organizationId: 'org-456',
+          isDisabled: false,
           OR: [
             { ownerUserId: 'user-123' },
             { memberAccess: { some: { userId: 'user-123' } } },

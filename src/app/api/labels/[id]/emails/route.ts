@@ -1,7 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/db/prisma';
 import { authenticate } from '@/lib/auth/middleware';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { accountAccessWhere, mailboxAccountWhere } from '@/lib/accounts/access';
 import { z } from 'zod';
 import { logActivity } from '@/lib/activity/log';
 
@@ -15,7 +15,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const page = parseInt(url.searchParams.get('page') || '1', 10);
     const limit = parseInt(url.searchParams.get('limit') || '50', 10);
     const skip = (page - 1) * limit;
-    const accessibleAccountsWhere = accountAccessWhere(session);
+    const accessibleAccountsWhere = mailboxAccountWhere(session);
 
     // Verify label access
     const label = await prisma.label.findUnique({

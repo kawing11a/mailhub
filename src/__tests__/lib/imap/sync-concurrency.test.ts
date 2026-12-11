@@ -1,7 +1,7 @@
 jest.mock('@/lib/db/prisma', () => ({
   prisma: {
     emailAccount: {
-      findUnique: jest.fn(),
+      findUnique: jest.fn().mockResolvedValue({ isActive: true, isDisabled: false }),
     },
     email: {
       findMany: jest.fn().mockResolvedValue([]),
@@ -38,6 +38,20 @@ function getTestAccess(manager: IMAPConnectionManager): SyncTestAccess {
 }
 
 describe('IMAP persistence concurrency', () => {
+  it('skips an incoming message fetch for a manually disabled account', async () => {
+    const manager = new IMAPConnectionManager();
+    const client = { fetch: jest.fn() };
+    getTestAccess(manager).connections.set('account-disabled', {
+      accountId: 'account-disabled', organizationId: 'org-1', client, isConnected: true,
+    });
+    (prisma.emailAccount.findUnique as jest.Mock).mockResolvedValueOnce({ isActive: true, isDisabled: true });
+
+    await expect(getTestAccess(manager).fetchNewEmails('account-disabled', 1, 1)).resolves.toEqual({
+      processed: 0, failed: 0,
+    });
+    expect(client.fetch).not.toHaveBeenCalled();
+  });
+
   it('queues overlapping fetches for one account behind the active fetch loop', async () => {
     const manager = new IMAPConnectionManager();
     const client = {

@@ -1,7 +1,7 @@
 jest.mock('@/lib/db/prisma', () => ({
   prisma: {
     emailAccount: {
-      findUnique: jest.fn(),
+      findUnique: jest.fn().mockResolvedValue({ isActive: true, isDisabled: false }),
       update: jest.fn(),
     },
     email: {

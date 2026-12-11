@@ -3,7 +3,7 @@ import { prisma } from '@/lib/db/prisma';
 import { authenticate, apiResponse, apiError } from '@/lib/auth/middleware';
 import { logActivity } from '@/lib/activity/log';
 import { restoreOnServer } from '@/lib/email/server-sync';
-import { accountAccessWhere } from '@/lib/accounts/access';
+import { mailboxAccountWhere } from '@/lib/accounts/access';
 
 interface RouteParams {
   params: Promise<{ id: string; emailId: string }>;
@@ -23,13 +23,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   if (accountId !== 'all' && accountId !== 'new-emails') {
     const account = await prisma.emailAccount.findFirst({
-      where: accountAccessWhere(auth, accountId),
+      where: mailboxAccountWhere(auth, accountId),
       select: { id: true },
     });
     if (!account) return apiError('Account not found', 404);
     where.accountId = accountId;
   } else {
-    where.account = accountAccessWhere(auth);
+    where.account = mailboxAccountWhere(auth);
   }
 
   const email = await prisma.email.findFirst({ where });

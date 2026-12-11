@@ -5,9 +5,6 @@ import { useUIStore } from '@/stores/uiStore';
 import { useAccountStore } from '@/stores/accountStore';
 
 export function ShortcutProvider({ children }: { children: React.ReactNode }) {
-  const { isSearchOpen, setSearchOpen } = useUIStore();
-  const { setComposeModalOpen } = useAccountStore();
-
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't trigger if user is typing in an input or textarea
@@ -19,6 +16,7 @@ export function ShortcutProvider({ children }: { children: React.ReactNode }) {
       // Cmd+K or Ctrl+K for Search
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault();
+        const { isSearchOpen, setSearchOpen } = useUIStore.getState();
         setSearchOpen(!isSearchOpen);
       }
 
@@ -26,13 +24,13 @@ export function ShortcutProvider({ children }: { children: React.ReactNode }) {
       const hasSelection = window.getSelection()?.toString() !== '';
       if ((e.metaKey || e.ctrlKey) && e.key === 'c' && !isInput && !hasSelection) {
         e.preventDefault();
-        setComposeModalOpen(true);
+        useAccountStore.getState().setComposeModalOpen(true);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isSearchOpen, setSearchOpen, setComposeModalOpen]);
+  }, []);
 
   return <>{children}</>;
 }
