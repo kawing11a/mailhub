@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0] - 2026-12-11
+
+### Added
+
+- improve mailbox account and inbox workflows
+
+
 ## [0.6.3] - 2026-12-02
 
 ### Fixed
